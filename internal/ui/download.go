@@ -31,8 +31,13 @@ type downloadPage struct {
 	desc    *descBox
 	body    *fyne.Container
 
-	infoSeq int
-	shownID uint64
+	download     *widget.Button
+	selection    *fyne.Container
+	details      fyne.CanvasObject
+	resolvedID   uint64
+	cancelLookup context.CancelFunc
+	infoSeq      int
+	shownID      uint64
 }
 
 func newDownloadPage(a *App) *downloadPage {
@@ -57,7 +62,7 @@ func newDownloadPage(a *App) *downloadPage {
 	d.title.TextStyle.Bold = true
 	d.title.Wrapping = fyne.TextWrapWord
 	d.title.Selectable = true
-	d.meta = wrapLabel("Paste a Workshop link or ID and press Enter to see the addon.")
+	d.meta = wrapLabel("Paste a Workshop link or ID and press Enter to see the addon or collection.")
 	d.desc = newDescBox()
 	d.desc.onChange = func() {
 		if d.body != nil {
@@ -65,6 +70,27 @@ func newDownloadPage(a *App) *downloadPage {
 		}
 	}
 
+	d.selection = container.NewStack()
+	d.selection.Hide()
+	d.download = widget.NewButtonWithIcon("Download", theme.DownloadIcon(), func() { d.lookup(true) })
+	d.download.Importance = widget.HighImportance
+	d.input.OnChanged = func(string) {
+		d.infoSeq++
+		if d.cancelLookup != nil {
+			d.cancelLookup()
+		}
+		d.shownID, d.resolvedID = 0, 0
+		d.selection.Hide()
+		d.selection.RemoveAll()
+		d.download.Show()
+		d.preview.Hide()
+		d.title.SetText("")
+		d.meta.SetText("")
+		d.desc.Set("")
+		if d.details != nil {
+			d.details.Show()
+		}
+	}
 	return d
 }
 
@@ -74,13 +100,24 @@ func (d *downloadPage) setID(id uint64) {
 }
 
 // fetchInfo shows public item details from the Steam Web API.
-func (d *downloadPage) fetchInfo() {
+func (d *downloadPage) fetchInfo() { d.lookup(false) }
+
+func (d *downloadPage) lookup(start bool) {
 	id, err := workshop.ParseID(d.input.Text)
 	if err != nil {
 		d.a.showError(err)
 		return
 	}
 
+	if start && d.resolvedID == id {
+		d.run([]uint64{id})
+		return
+	}
+	if d.cancelLookup != nil {
+		d.cancelLookup()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	d.cancelLookup = cancel
 	d.infoSeq++
 	seq := d.infoSeq
 	d.title.SetText(fmt.Sprintf("Loading %d...", id))
@@ -91,10 +128,9 @@ func (d *downloadPage) fetchInfo() {
 	d.preview.Show()
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		items, err := workshop.GetDetails(ctx, id)
+		target, err := workshop.ResolveDownload(ctx, id)
 
 		fyne.Do(func() {
 			if seq != d.infoSeq {
@@ -103,9 +139,16 @@ func (d *downloadPage) fetchInfo() {
 			if err != nil {
 				d.title.SetText(fmt.Sprintf("Item %d", id))
 				d.meta.SetText("Could not load details: " + err.Error())
+				if start && !target.IsCollection {
+					dialog.ShowConfirm("Workshop lookup failed", fmt.Sprintf("Could not check item %d. Try downloading it as a single addon?", id), func(ok bool) {
+						if ok && seq == d.infoSeq {
+							d.run([]uint64{id})
+						}
+					}, d.a.win)
+				}
 				return
 			}
-			it := items[0]
+			it := target.Item
 			d.title.SetText(it.Title)
 
 			var b strings.Builder
@@ -121,6 +164,17 @@ func (d *downloadPage) fetchInfo() {
 			}
 			d.meta.SetText(b.String())
 			d.desc.Set(it.Description)
+			if target.IsCollection {
+				d.showCollection(target.Members)
+			} else {
+				d.selection.Hide()
+				d.details.Show()
+				d.download.Show()
+				d.resolvedID = id
+				if start {
+					d.run([]uint64{id})
+				}
+			}
 			if d.body != nil {
 				d.body.Refresh()
 			}
@@ -128,19 +182,36 @@ func (d *downloadPage) fetchInfo() {
 	}()
 }
 
-func (d *downloadPage) run() {
-	id, err := workshop.ParseID(d.input.Text)
-	if err != nil {
-		d.a.showError(err)
-		return
-	}
+func (d *downloadPage) showCollection(items []workshop.Item) {
+	d.resolvedID = 0
+	d.download.Hide()
+	d.details.Hide()
+	d.selection.RemoveAll()
+	d.selection.Add(newCollectionPicker(items, d.run).object)
+	d.selection.Show()
+}
+
+func (d *downloadPage) run(ids []uint64) {
 	extract := d.extract.Checked
 	var rec store.Download
 
-	d.a.runTask(fmt.Sprintf("Download %d", id), func(t *task) error {
-		var err error
-		rec, err = d.a.svc.Download(t.ctx, id, core.DownloadOptions{Extract: extract}, t.reporter())
-		return err
+	title := fmt.Sprintf("Download %d", ids[0])
+	if len(ids) > 1 {
+		title = fmt.Sprintf("Download %d addons", len(ids))
+	}
+	d.a.runTask(title, func(t *task) error {
+		for i, id := range ids {
+			if err := t.ctx.Err(); err != nil {
+				return err
+			}
+			t.log(fmt.Sprintf("Downloading %d (%d/%d)", id, i+1, len(ids)))
+			var err error
+			rec, err = d.a.svc.Download(t.ctx, id, core.DownloadOptions{Extract: extract}, t.reporter())
+			if err != nil {
+				return fmt.Errorf("item %d (%d of %d completed): %w", id, i, len(ids), err)
+			}
+		}
+		return nil
 	}, func() {
 		target := rec.ExtractedPath
 		if target == "" {
@@ -149,6 +220,13 @@ func (d *downloadPage) run() {
 		msg := fmt.Sprintf("%s\n\nGMA: %s", rec.Title, rec.GMAPath)
 		if rec.ExtractedPath != "" {
 			msg += "\nFiles: " + rec.ExtractedPath
+		}
+		if len(ids) > 1 {
+			target = d.a.cfg.Downloads()
+			if extract {
+				target = d.a.cfg.Uploads()
+			}
+			msg = fmt.Sprintf("Downloaded %d addons.", len(ids))
 		}
 		dialog.NewCustomConfirm("Download complete", "Open folder", "Close", wrapLabel(msg), func(open bool) {
 			if open {
@@ -160,14 +238,11 @@ func (d *downloadPage) run() {
 
 func (d *downloadPage) object() fyne.CanvasObject {
 	infoBtn := widget.NewButtonWithIcon("", theme.SearchIcon(), d.fetchInfo)
-	dlBtn := widget.NewButtonWithIcon("Download", theme.DownloadIcon(), d.run)
-	dlBtn.Importance = widget.HighImportance
-
 	top := container.NewVBox(
 		widget.NewLabel("Workshop link or ID"),
 		container.NewBorder(nil, nil, nil, infoBtn, d.input),
 		container.NewHBox(d.extract),
-		container.NewHBox(dlBtn,
+		container.NewHBox(d.download,
 			widget.NewButtonWithIcon("Open downloads", theme.FolderIcon(), func() {
 				os.MkdirAll(d.a.cfg.Downloads(), 0o755)
 				d.a.openPath(d.a.cfg.Downloads())
@@ -182,7 +257,8 @@ func (d *downloadPage) object() fyne.CanvasObject {
 
 	card := container.NewBorder(nil, nil, container.NewVBox(d.preview), nil,
 		container.NewVBox(d.title, d.meta))
-	d.body = container.NewBorder(container.NewVBox(card, widget.NewLabel("Description")), nil, nil, nil, d.desc.Object())
+	d.details = container.NewBorder(widget.NewLabel("Description"), nil, nil, nil, d.desc.Object())
+	d.body = container.NewBorder(card, nil, nil, nil, container.NewStack(d.details, d.selection))
 
 	return container.NewBorder(top, nil, nil, nil, d.body)
 }

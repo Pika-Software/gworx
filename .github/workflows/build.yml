@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -132,6 +133,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@v31
+      # The store cache skips re-downloading nixpkgs and rebuilding the toolchain.
+      # A Go-only change still rebuilds gworx. The size cap and purge keep this
+      # from evicting the Go and Flatpak caches (the repo limit is 10 GB).
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('**/*.nix', '**/flake.lock', 'go.sum') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+          gc-max-store-size-linux: 3G
+          purge: true
+          purge-prefixes: nix-${{ runner.os }}-
+          purge-created: 0
+          purge-primary-key: never
       - run: nix flake check
       - name: Build packages
         run: nix build .#gworx .#gworx-cli .#gworx-steamworks --print-build-logs

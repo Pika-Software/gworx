@@ -81,6 +81,30 @@ func (d *apiDetails) item() Item {
 
 // GetDetails fetches public details of Workshop items; no API key needed.
 func GetDetails(ctx context.Context, ids ...uint64) ([]Item, error) {
+	details, err := getPublishedFileDetails(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(details) != len(ids) {
+		return nil, fmt.Errorf("steam web api returned %d of %d requested items", len(details), len(ids))
+	}
+
+	items := make([]Item, 0, len(details))
+	for _, d := range details {
+		if d.Result != 1 {
+			id, _ := strconv.ParseUint(d.PublishedFileID, 10, 64)
+			return nil, fmt.Errorf("workshop item %d not found or not accessible (result %d)", id, d.Result)
+		}
+		if d.ConsumerAppID != 0 && d.ConsumerAppID != AppID {
+			return nil, fmt.Errorf("workshop item %s is not a Garry's Mod item (app %d)", d.PublishedFileID, d.ConsumerAppID)
+		}
+		items = append(items, d.item())
+	}
+	return items, nil
+}
+
+func getPublishedFileDetails(ctx context.Context, ids []uint64) ([]apiDetails, error) {
 	form := url.Values{}
 	form.Set("itemcount", strconv.Itoa(len(ids)))
 	for i, id := range ids {
@@ -98,22 +122,7 @@ func GetDetails(ctx context.Context, ids ...uint64) ([]Item, error) {
 		return nil, err
 	}
 
-	if len(out.Response.Details) != len(ids) {
-		return nil, fmt.Errorf("steam web api returned %d of %d requested items", len(out.Response.Details), len(ids))
-	}
-
-	items := make([]Item, 0, len(out.Response.Details))
-	for _, d := range out.Response.Details {
-		if d.Result != 1 {
-			id, _ := strconv.ParseUint(d.PublishedFileID, 10, 64)
-			return nil, fmt.Errorf("workshop item %d not found or not accessible (result %d)", id, d.Result)
-		}
-		if d.ConsumerAppID != 0 && d.ConsumerAppID != AppID {
-			return nil, fmt.Errorf("workshop item %s is not a Garry's Mod item (app %d)", d.PublishedFileID, d.ConsumerAppID)
-		}
-		items = append(items, d.item())
-	}
-	return items, nil
+	return out.Response.Details, nil
 }
 
 // GetUserFiles lists Garry's Mod items published by steamID64 (requires a Web API key).

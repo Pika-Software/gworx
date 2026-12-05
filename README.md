@@ -253,7 +253,8 @@ Set it up once:
 Common tasks:
 
 - **Download an addon**: go to **Steam Workshop → Download**, paste a link or
-  ID, then click **Download**.
+  ID, then click **Download**. For a collection, check the addons you want or
+  choose **Select all**, then click **Download selected**.
 - **Publish an addon**: go to **Steam Workshop → Upload** and pick **Build the
   GMA from a folder**. Fill in the form, choose a preview image, then click
   **Upload**.
