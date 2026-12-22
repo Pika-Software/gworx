@@ -270,3 +270,42 @@ func TestNormalizeLegacyLZMA(t *testing.T) {
 		t.Fatalf("temporary decompressed copy left behind: %v", err)
 	}
 }
+
+func TestReadFile(t *testing.T) {
+	src := t.TempDir()
+	write(t, src, "lua/autorun/hello.lua", "print('hello')")
+	write(t, src, "materials/icon.png", "\x89PNG\x00binary")
+	p := &Project{Title: "Read", Version: 1, Category: "tool", Tags: []string{"fun"}, SourceDir: src}
+	out := filepath.Join(t.TempDir(), "read.gma")
+	if _, err := Build(p, out, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ReadFile(out, "LUA/autorun/hello.lua", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Text != "print('hello')" || got.Base64 != "" || got.Truncated {
+		t.Fatalf("text file = %+v", got)
+	}
+
+	bin, err := ReadFile(out, "materials/icon.png", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bin.Text != "" || bin.Base64 == "" {
+		t.Fatalf("binary file = %+v", bin)
+	}
+
+	cut, err := ReadFile(out, "lua/autorun/hello.lua", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cut.Truncated || cut.Text != "print" {
+		t.Fatalf("truncated = %+v", cut)
+	}
+
+	if _, err := ReadFile(out, "lua/missing.lua", 0); err == nil {
+		t.Fatal("missing file must fail")
+	}
+}

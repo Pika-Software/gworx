@@ -66,6 +66,16 @@ func (r *Runner) State() State {
 	return r.state
 }
 
+// PID is the process id of a starting or running server, or 0.
+func (r *Runner) PID() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cmd != nil && r.cmd.Process != nil {
+		return r.cmd.Process.Pid
+	}
+	return 0
+}
+
 // Lines returns a copy of the console buffer.
 func (r *Runner) Lines() []string {
 	r.mu.Lock()

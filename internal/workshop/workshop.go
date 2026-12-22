@@ -45,13 +45,13 @@ type Prompter interface {
 
 // Item is a published Workshop item.
 type Item struct {
-	ID          uint64
-	Title       string
-	Description string
-	FileSize    int64
-	Updated     int64
-	Visibility  int
-	Tags        []string
+	ID          uint64   `json:"id"`
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	FileSize    int64    `json:"file_size,omitempty"`
+	Updated     int64    `json:"updated,omitempty"`
+	Visibility  int      `json:"visibility"`
+	Tags        []string `json:"tags,omitempty"`
 }
 
 // UploadRequest describes a Workshop upload. ID == 0 creates a new item.

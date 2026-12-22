@@ -2,6 +2,8 @@
 package gmaops
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/IGLOU-EU/go-wildcard/v2"
 	"github.com/unknown-gd/go-gma"
@@ -267,6 +270,59 @@ func Inspect(p string) (*Info, error) {
 		return nil, err
 	}
 	return infoFrom(p, addon), nil
+}
+
+// DefaultReadLimit is the default cap for ReadFile.
+const DefaultReadLimit = 256 << 10
+
+// FileContent is one file read from a GMA without extracting the archive.
+type FileContent struct {
+	Path      string `json:"path"`
+	Size      int64  `json:"size"`
+	Text      string `json:"text,omitempty"`
+	Base64    string `json:"base64,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+// ReadFile returns one file from a GMA. Paths are matched case-insensitively.
+// Text is filled for valid UTF-8; otherwise Base64 is set. max <= 0 uses DefaultReadLimit.
+func ReadFile(gmaPath, internal string, max int) (*FileContent, error) {
+	if max <= 0 {
+		max = DefaultReadLimit
+	}
+	want := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(internal), "\\", "/"))
+	if want == "" {
+		return nil, errors.New("file path is required")
+	}
+
+	addon, cleanup, err := open(gmaPath)
+	defer cleanup()
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range addon.Files {
+		f := &addon.Files[i]
+		if strings.ToLower(f.Path) != want {
+			continue
+		}
+		data, err := f.ReadData()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f.Path, err)
+		}
+		out := &FileContent{Path: f.Path, Size: f.Size}
+		if len(data) > max {
+			data = data[:max]
+			out.Truncated = true
+		}
+		if utf8.Valid(data) && !bytes.ContainsRune(data, 0) {
+			out.Text = string(data)
+		} else {
+			out.Base64 = base64.StdEncoding.EncodeToString(data)
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("%s is not in %s", internal, gmaPath)
 }
 
 // Normalize copies src to dst as a plain (non-LZMA) GMA file and returns its info.

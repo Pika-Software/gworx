@@ -25,6 +25,8 @@ import (
 	"github.com/Pika-Software/gworx/internal/config"
 	"github.com/Pika-Software/gworx/internal/core"
 	"github.com/Pika-Software/gworx/internal/gmaops"
+	"github.com/Pika-Software/gworx/internal/mcp"
+	"github.com/Pika-Software/gworx/internal/serverd"
 	"github.com/Pika-Software/gworx/internal/store"
 	"github.com/Pika-Software/gworx/internal/workshop"
 )
@@ -59,6 +61,7 @@ GMA:
 
 Other:
   config [get <key> | set <key> <value> | path]
+  mcp                           start the MCP server on stdio
   gui                           start the GUI
   version
 
@@ -90,6 +93,13 @@ func Main(args []string, opt Options) int {
 			return 1
 		}
 		return exit(opt.GUI())
+	case "mcp", "serverd":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if cmd == "mcp" {
+			return exit(mcp.Run(ctx, opt.Version))
+		}
+		return exit(serverd.Run(ctx))
 	}
 
 	fn, ok := commands[cmd]

@@ -32,6 +32,8 @@ line. GMA files are read and written with
   command line, Start/Stop/Restart, a branch selector, and its gamemode,
   level, max players, port, tickrate and `developer` value.
 - **Command line**: the Workshop and GMA features also work without the GUI.
+- **MCP**: `gworx mcp` exposes Workshop, GMA, and dedicated-server tools
+  over the Model Context Protocol.
 
 ## Installation
 
@@ -137,6 +139,7 @@ Run it without installing:
 ```sh
 nix run github:Pika-Software/gworx              # GUI
 nix run github:Pika-Software/gworx#cli -- help  # CLI only
+nix run github:Pika-Software/gworx#mcp          # MCP server on stdio
 ```
 
 Install into your profile:
@@ -326,6 +329,104 @@ id=$(gworx upload -q -id 123456789 ./my_addon)
 gma=$(gworx download -q -no-extract 104603291)
 ```
 
+### MCP
+
+```sh
+gworx mcp          # GUI + CLI install
+gworx-cli mcp      # CLI-only install
+```
+
+`gworx mcp` speaks MCP on stdin/stdout. Point Cursor, Zed, or another MCP
+client at that command. Progress and SDK logs go to stderr.
+
+The first dedicated-server tool starts `gworx serverd` in the background.
+That daemon owns the server processes, so they keep running if the MCP
+session reconnects. Stopping `serverd` stops every server it started.
+The GUI still manages servers in its own process. Run a given port from
+the GUI or from `serverd`.
+
+Uploads through steamcmd need a cached login from `gworx login` first.
+Secrets in the config (`web_api_key`, `steam_account_token`) are masked.
+Destructive tools (`workshop_delete`, `server_delete`, history file delete)
+require `confirm: true`.
+
+Editors launched from a desktop menu often miss `PATH` entries from your
+shell. Prefer an absolute path to the binary.
+
+#### Cursor
+
+```json
+{
+  "mcpServers": {
+    "gworx": {
+      "command": "gworx",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+On a CLI-only install, use `gworx-cli` instead of `gworx`.
+
+#### Zed
+
+Zed stores MCP servers under `context_servers` in `settings.json`
+(`~/.config/zed/settings.json` on Linux, `%APPDATA%\Zed\settings.json` on
+Windows). You can also add a local server from **Settings → AI → MCP
+Servers → Add Server → Add Local Server**.
+
+```json
+{
+  "context_servers": {
+    "gworx": {
+      "command": "/absolute/path/to/gworx",
+      "args": ["mcp"],
+      "env": {}
+    }
+  }
+}
+```
+
+Use `gworx-cli` when that is the installed binary. After saving, the
+indicator next to **gworx** on the MCP Servers page should turn green.
+
+If steamcmd or Steam is required, put those tools on `PATH` for Zed as
+well, or set `steamcmd_path` with `gworx config set steamcmd_path …`.
+
+#### Nix
+
+MCP is already in every Nix package. The CLI package is the usual choice
+because it has no GUI libraries:
+
+```sh
+nix profile install github:Pika-Software/gworx#gworx-cli
+nix run github:Pika-Software/gworx#mcp
+```
+
+`nix run …#mcp` starts the stdio server from the flake. For Zed or Cursor,
+install the package and point the editor at the profile binary, for example
+`~/.nix-profile/bin/gworx-cli` or, on NixOS with Home Manager,
+`/etc/profiles/per-user/$USER/bin/gworx-cli`. The GUI packages also accept
+`gworx mcp`.
+
+```json
+{
+  "context_servers": {
+    "gworx": {
+      "command": "/home/you/.nix-profile/bin/gworx-cli",
+      "args": ["mcp"],
+      "env": {}
+    }
+  }
+}
+```
+
+`gworx-cli` can talk to the Workshop through steamcmd. Steamworks needs
+Valve's Steam API library: use `gworx-steamworks` and run `gworx mcp`, or
+set `steam_api_path` to a `libsteam_api.so` you already have. steamcmd is
+unfree and is not part of the flake; add `pkgs.steamcmd` yourself if you
+use that backend or dedicated servers.
+
 ### Dedicated servers
 
 Open the **Dedicated Server** tab and click **New server…**:
@@ -380,6 +481,7 @@ GWorX console shows less there.
 | Extracted addons                                   | `~/gworx/uploads`                                                                               |
 | Built GMAs                                         | `~/gworx/builds`                                                                                |
 | Dedicated servers (default location)               | `~/gworx/servers/<name>` (list in `servers.json` next to the config)                            |
+| MCP server daemon socket and log                   | `serverd.sock` and `serverd.log` next to the config                                             |
 | steamcmd workshop cache                            | `~/gworx/steamcmd`                                                                              |
 
 You can change the folders in **Settings** or with `gworx config set data_dir …`.
@@ -401,6 +503,8 @@ Code layout:
 - `internal/core`: the workflows shared by the GUI and the CLI.
 - `internal/ui`: the Fyne GUI.
 - `internal/cli`: the commands.
+- `internal/mcp`: the MCP server (`gworx mcp`).
+- `internal/serverd`: the background dedicated-server daemon used by MCP.
 - `internal/workshop`: the steamcmd and Steamworks backends and the Web API client.
 - `internal/gmaops`: building and extracting GMAs.
 

@@ -70,6 +70,27 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
+// Reload replaces the in-memory library with the current library.json.
+func (s *Store) Reload() error {
+	raw, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		s.mu.Lock()
+		s.d = data{}
+		s.mu.Unlock()
+		return nil
+	} else if err != nil {
+		return err
+	}
+	var d data
+	if err := json.Unmarshal(raw, &d); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.d = d
+	s.mu.Unlock()
+	return nil
+}
+
 func (s *Store) saveLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err

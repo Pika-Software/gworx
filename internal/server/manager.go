@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -48,6 +50,24 @@ func Open(dir string, settings func() Settings) (*Manager, error) {
 		return m, fsutil.SetAsideDamaged(m.path, err)
 	}
 	return m, nil
+}
+
+// Reload replaces the instance list with the current servers.json and keeps runners.
+func (m *Manager) Reload() error {
+	raw, err := os.ReadFile(m.path)
+	var instances []Instance
+	if errors.Is(err, os.ErrNotExist) {
+		instances = nil
+	} else if err != nil {
+		return err
+	} else if err := json.Unmarshal(raw, &instances); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	m.instances = instances
+	m.mu.Unlock()
+	return nil
 }
 
 func (m *Manager) saveLocked() error {
@@ -233,8 +253,29 @@ func (m *Manager) Start(id string) error {
 			return fmt.Errorf("port %d is already used by running server %q", in.Port, other.Name)
 		}
 	}
+	if _, err := in.launcher(); err != nil {
+		return err
+	}
+	if err := portFree(in.Port); err != nil {
+		return err
+	}
 	s := m.Settings()
 	return m.Runner(id).start(in, s.Token, s.Wrapper)
+}
+
+func portFree(port int) error {
+	addr := net.JoinHostPort("", strconv.Itoa(port))
+	tcp, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("port %d is already in use", port)
+	}
+	tcp.Close()
+	udp, err := net.ListenPacket("udp", addr)
+	if err != nil {
+		return fmt.Errorf("port %d is already in use", port)
+	}
+	udp.Close()
+	return nil
 }
 
 // Restart stops (if needed) and starts the instance again.

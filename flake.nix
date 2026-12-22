@@ -15,7 +15,7 @@
     }:
     let
       lib = nixpkgs.lib;
-      version = "0.2.4";
+      version = "0.3.0";
 
       systems = [
         "x86_64-linux"
@@ -41,7 +41,7 @@
       };
 
       # Update with: nix build .#gworx 2>&1 | grep got:
-      vendorHash = "sha256-VYjjVj2ILrvclVldYRDEx87d+JTYGGjNbhLYjpkbpSk=";
+      vendorHash = "sha256-O3ehuFzunlaiRKe7vGW0+oXL0RupHRsDmwpSLoPWdTo=";
 
       # Libraries Fyne (GLFW) needs for -tags wayland.
       # GLFW uses Wayland/EGL at runtime; libX11 remains a build dep because
@@ -240,6 +240,14 @@
         cli = {
           type = "app";
           program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.gworx-cli}/bin/gworx-cli";
+        };
+        mcp = {
+          type = "app";
+          program = toString (
+            pkgs.writeShellScript "gworx-mcp" ''
+              exec ${self.packages.${pkgs.stdenv.hostPlatform.system}.gworx-cli}/bin/gworx-cli mcp "$@"
+            ''
+          );
         };
       });
 
