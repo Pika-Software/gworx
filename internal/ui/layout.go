@@ -108,6 +108,19 @@ func pagePadding() float32 {
 	return theme.InnerPadding() + theme.Padding()
 }
 
+// withHint stacks a wrapping caption under a form field. Fyne Form hints are
+// unwrapped canvas.Text, and the hint box is laid out with height equal to that
+// text width, so a long hint both widens the window minimum and overlaps the
+// next row.
+func withHint(obj fyne.CanvasObject, hint string) fyne.CanvasObject {
+	if hint == "" {
+		return obj
+	}
+	h := wrapLabel(hint)
+	h.Importance = widget.LowImportance
+	return container.NewVBox(obj, h)
+}
+
 // inset pads a page on every side.
 func inset(o fyne.CanvasObject) *fyne.Container {
 	p := pagePadding()
@@ -212,7 +225,15 @@ func framePad(o fyne.CanvasObject) fyne.CanvasObject {
 
 // card is a widget.Card whose content is padded to line up with the title
 // (Fyne indents the title by one padding more than the content).
+// The subtitle is a wrapping label: Fyne draws Card.Subtitle as unwrapped
+// canvas.Text, and a vertical scroll reports that full string as min width.
 func card(title, subtitle string, content fyne.CanvasObject) *widget.Card {
 	p := theme.Padding()
-	return widget.NewCard(title, subtitle, container.New(insetLayout{0, p, p, p}, content))
+	body := content
+	if subtitle != "" {
+		sub := wrapLabel(subtitle)
+		sub.Importance = widget.LowImportance
+		body = container.NewBorder(sub, nil, nil, nil, content)
+	}
+	return widget.NewCard(title, "", container.New(insetLayout{0, p, p, p}, body))
 }

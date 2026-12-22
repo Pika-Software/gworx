@@ -166,7 +166,7 @@ func (e *extractPage) buildLoaded() fyne.CanvasObject {
 	filesTitle := widget.NewLabelWithStyle("Files", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	left := container.NewBorder(filesTitle, nil, nil, nil, e.list)
 
-	verifyRow := container.NewBorder(nil, nil, e.verifyBtn, nil, container.NewStack(e.verifyBar, e.verifyInfo))
+	verifyRow := container.NewBorder(nil, nil, e.verifyBtn, nil, container.NewStack(e.verifyBar, newCappedVScroll(e.verifyInfo, 120, 72)))
 
 	spacer := canvas.NewRectangle(color.Transparent)
 	spacer.SetMinSize(fyne.NewSize(0, 56))

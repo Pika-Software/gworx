@@ -89,10 +89,10 @@ func newBuildForm(a *App, withOutput bool) *buildForm {
 		widget.NewFormItem("Author", f.author),
 		widget.NewFormItem("Addon version", f.version),
 		widget.NewFormItem("Type", f.category),
-		{Text: "Tags", Widget: f.tags.grid, HintText: "1 to 3 tags"},
-		{Text: "Required content", Widget: f.required, HintText: "Workshop addons this addon depends on"},
+		widget.NewFormItem("Tags", withHint(f.tags.grid, "1 to 3 tags")),
+		widget.NewFormItem("Required content", withHint(f.required, "Workshop addons this addon depends on")),
 		widget.NewFormItem("Addon folder", a.pathEntry(f.sourceDir, true, nil, f.folderChosen)),
-		{Text: "Ignore", Widget: f.ignore, HintText: "Wildcards, one per line, matched against the relative path and the file name (*.txt, .git, app.exe ...)"},
+		widget.NewFormItem("Ignore", withHint(f.ignore, "Wildcards, one per line, matched against the relative path and the file name (*.txt, .git, app.exe ...)")),
 	}
 	if withOutput {
 		items = append(items, widget.NewFormItem("Output GMA", a.pathEntry(f.output, true, nil, func(dir string) {

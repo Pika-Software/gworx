@@ -332,10 +332,10 @@ func (s *settingsPage) object() fyne.CanvasObject {
 	)))
 
 	servers := card("Dedicated servers", "Used by every server instance.", framePad(widget.NewForm(
-		&widget.FormItem{Text: "Steam Account Token", Widget: s.serverToken,
-			HintText: "Added as +sv_setsteamaccount. Create one at steamcommunity.com/dev/managegameservers (app 4000)"},
-		&widget.FormItem{Text: "Launch wrapper", Widget: s.serverWrapper,
-			HintText: "Command put in front of the entrypoint and steamcmd (e.g. steam-run on NixOS)"},
+		widget.NewFormItem("Steam Account Token", withHint(s.serverToken,
+			"Added as +sv_setsteamaccount. Create one at steamcommunity.com/dev/managegameservers (app 4000)")),
+		widget.NewFormItem("Launch wrapper", withHint(s.serverWrapper,
+			"Command put in front of the entrypoint and steamcmd (e.g. steam-run on NixOS)")),
 	)))
 
 	web := card("Steam Web API (optional)", "Lets \"My Addons → Refresh\" list your items when using steamcmd. Get a key at steamcommunity.com/dev/apikey.",

@@ -255,8 +255,8 @@ func (d *downloadPage) object() fyne.CanvasObject {
 		widget.NewSeparator(),
 	)
 
-	card := container.NewBorder(nil, nil, container.NewVBox(d.preview), nil,
-		container.NewVBox(d.title, d.meta))
+	info := newCappedVScroll(container.NewVBox(d.title, d.meta), 120, 140)
+	card := container.NewBorder(nil, nil, container.NewVBox(d.preview), nil, info)
 	d.details = container.NewBorder(widget.NewLabel("Description"), nil, nil, nil, d.desc.Object())
 	d.body = container.NewBorder(card, nil, nil, nil, container.NewStack(d.details, d.selection))
 

@@ -89,6 +89,7 @@ func newUploadPage(a *App) *uploadPage {
 	u.changeNote.SetMinRowsVisible(2)
 
 	u.backendLabel = widget.NewLabel("")
+	u.backendLabel.Wrapping = fyne.TextWrapWord
 	u.refreshBackendLabel()
 
 	u.source = container.NewStack()
@@ -279,10 +280,10 @@ func (u *uploadPage) object() fyne.CanvasObject {
 		widget.NewFormItem("Workshop item", u.itemID),
 		widget.NewFormItem("Title", u.title),
 		widget.NewFormItem("Description", u.description),
-		&widget.FormItem{Text: "Preview image", Widget: container.NewVBox(
+		widget.NewFormItem("Preview image", withHint(container.NewVBox(
 			u.a.pathEntry(u.preview, false, []string{".jpg", ".jpeg", ".png", ".gif"}, nil),
 			container.NewHBox(u.thumb),
-		), HintText: "Leave empty when updating to keep the current Workshop image"},
+		), "Leave empty when updating to keep the current Workshop image")),
 		widget.NewFormItem("Visibility", u.visibility),
 		widget.NewFormItem("Change note", u.changeNote),
 	)

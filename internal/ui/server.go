@@ -578,17 +578,17 @@ func (v *instanceView) object() fyne.CanvasObject {
 	form := widget.NewForm(
 		widget.NewFormItem("Name", v.name),
 		widget.NewFormItem("Location", v.p.a.pathEntry(v.dir, true, nil, nil)),
-		&widget.FormItem{Text: "Branch", Widget: v.branch, HintText: "Install / Update after changing it"},
-		&widget.FormItem{Text: "Entrypoint", Widget: v.binary, HintText: entrypointHint},
+		widget.NewFormItem("Branch", withHint(v.branch, "Install / Update after changing it")),
+		widget.NewFormItem("Entrypoint", withHint(v.binary, entrypointHint)),
 		widget.NewFormItem("Gamemode", v.gamemode),
 		widget.NewFormItem("Level", v.level),
 		widget.NewFormItem("Max players", v.maxPlayers),
 		widget.NewFormItem("Port", v.port),
 		widget.NewFormItem("Tickrate", v.tickrate),
-		&widget.FormItem{Text: "developer", Widget: v.developer, HintText: "0 = off, 1/2 = more console output"},
-		&widget.FormItem{Text: "Workshop", Widget: v.workshop, HintText: "+host_workshop_collection — empty to skip"},
+		widget.NewFormItem("developer", withHint(v.developer, "0 = off, 1/2 = more console output")),
+		widget.NewFormItem("Workshop", withHint(v.workshop, "+host_workshop_collection — empty to skip")),
 		widget.NewFormItem("P2P", v.p2p),
-		&widget.FormItem{Text: "Extra args", Widget: v.extra, HintText: "Added to the command line as-is"},
+		widget.NewFormItem("Extra args", withHint(v.extra, "Added to the command line as-is")),
 	)
 
 	settings := container.NewVBox(
