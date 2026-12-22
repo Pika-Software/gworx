@@ -100,6 +100,12 @@ func Main(args []string, opt Options) int {
 			return exit(mcp.Run(ctx, opt.Version))
 		}
 		return exit(serverd.Run(ctx))
+	case workshop.SteamworksHelperCmd:
+		if err := workshop.RunSteamworksHelper(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
 	}
 
 	fn, ok := commands[cmd]

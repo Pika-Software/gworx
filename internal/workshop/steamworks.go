@@ -22,10 +22,18 @@ import (
 // gworx binary, the client initialises as Garry's Mod (app 4000) and talks to the
 // running Steam client. The account must own Garry's Mod.
 //
+// Steam treats the process that called SteamAPI_Init as Garry's Mod until that
+// process exits, and it tracks every child spawned afterwards. The GUI, MCP
+// server and CLI therefore run Steamworks in a helper process that exits when
+// the operation finishes, so GWorX itself is never the running game.
+//
 // The library is loaded at runtime with purego, so no cgo or SDK headers are needed.
 type Steamworks struct {
 	// StagingDir is where upload content folders are created ("" = system temp).
 	StagingDir string
+
+	inProcess bool
+	remoteMu  sync.Mutex
 
 	startOnce sync.Once
 	jobs      chan func()
@@ -33,16 +41,22 @@ type Steamworks struct {
 	api *steamAPI // only used on the Steam thread
 
 	// mu guards the fields below, which are shared with other goroutines.
-	mu      sync.Mutex
-	libPath string
-	loaded  string
-	persona string
+	mu       sync.Mutex
+	libPath  string
+	loaded   string
+	persona  string
+	presence string
 }
 
 // NewSteamworks returns a backend using the steam_api library at libPath
-// ("" = FindSteamAPI).
+// ("" = FindSteamAPI). Steamworks calls run in a helper process unless this
+// process is that helper.
 func NewSteamworks(libPath, stagingDir string) *Steamworks {
-	return &Steamworks{libPath: libPath, StagingDir: stagingDir}
+	return &Steamworks{
+		libPath:    libPath,
+		StagingDir: stagingDir,
+		inProcess:  os.Getenv(steamworksInProcessEnv) == "1",
+	}
 }
 
 func (s *Steamworks) Name() string { return "steamworks" }
@@ -60,8 +74,8 @@ func (s *Steamworks) Library() string {
 	return s.loaded
 }
 
-// SetLibPath changes the steam_api library ("" = FindSteamAPI). It has no
-// effect once the library has been loaded.
+// SetLibPath changes the steam_api library ("" = FindSteamAPI). In the helper
+// process it has no effect once the library has been loaded.
 func (s *Steamworks) SetLibPath(p string) {
 	s.mu.Lock()
 	s.libPath = p
@@ -198,6 +212,7 @@ func (s *Steamworks) do(ctx context.Context, log Logger, fn func(a *steamAPI) er
 			done <- err
 			return
 		}
+		s.applyPresence(s.api)
 		done <- fn(s.api)
 	}
 	return <-done
@@ -458,9 +473,6 @@ func (s *Steamworks) connect(ctx context.Context, log Logger) error {
 			s.mu.Lock()
 			s.persona = name
 			s.mu.Unlock()
-			// Shows up on the friends list as "In the Workshop", under Garry's Mod's status token
-			a.setRichPresence(a.friends, "steam_display", "#Status_Generic")
-			a.setRichPresence(a.friends, "generic", "the Workshop")
 		}
 	}
 
@@ -493,8 +505,8 @@ const closeTimeout = 5 * time.Second
 // Close shuts the Steam API down. If a job is still running (cancel it
 // first), Close gives up after closeTimeout so quitting never hangs.
 func (s *Steamworks) Close() {
-	if s.Library() == "" {
-		return // never loaded
+	if !s.inProcess || s.Library() == "" {
+		return // parent processes never load the library
 	}
 	done := make(chan struct{})
 	job := func() {
@@ -516,9 +528,9 @@ func (s *Steamworks) Close() {
 	}
 }
 
-// Initialized reports whether the Steam API has been loaded (the library path
-// can no longer change for this process once it has).
-func (s *Steamworks) Initialized() bool { return s.Library() != "" }
+// Initialized reports whether this process has loaded the Steam API. Parent
+// processes keep this false: the helper loads the library and then exits.
+func (s *Steamworks) Initialized() bool { return s.inProcess && s.Library() != "" }
 
 // pump runs a callback frame and passes every queued callback to fn. The data
 // slice is only valid during the call.
@@ -694,6 +706,10 @@ func (a *steamAPI) downloadItemFiles(ctx context.Context, id uint64, log Logger,
 }
 
 func (s *Steamworks) Download(ctx context.Context, id uint64, log Logger, progress Progress) (string, error) {
+	if !s.inProcess {
+		return s.remoteDownload(ctx, id, log, progress)
+	}
+	s.setPresence(presenceDownload)
 	if log == nil {
 		log = nopLog
 	}
@@ -756,6 +772,14 @@ var updateStatusNames = map[int32]string{
 }
 
 func (s *Steamworks) Upload(ctx context.Context, req UploadRequest, log Logger, progress Progress) (uint64, error) {
+	if !s.inProcess {
+		return s.remoteUpload(ctx, req, log, progress)
+	}
+	if req.ID == 0 {
+		s.setPresence(presenceUpload)
+	} else {
+		s.setPresence(presenceUpdate)
+	}
 	if req.ID == 0 && req.Title == "" {
 		return 0, errors.New("a title is required for new items")
 	}
@@ -888,6 +912,10 @@ func (s *Steamworks) Upload(ctx context.Context, req UploadRequest, log Logger, 
 }
 
 func (s *Steamworks) Delete(ctx context.Context, id uint64, log Logger) error {
+	if !s.inProcess {
+		return s.remoteDelete(ctx, id, log)
+	}
+	s.setPresence(presenceDelete)
 	if log == nil {
 		log = nopLog
 	}
@@ -905,10 +933,14 @@ func (s *Steamworks) Delete(ctx context.Context, id uint64, log Logger) error {
 // including private and unlisted ones the anonymous Web API omits.
 // Ids with no preview are left out. At most 50 ids are queried at a time.
 func (s *Steamworks) PreviewURLs(ctx context.Context, ids []uint64) (map[uint64]string, error) {
+	if !s.inProcess {
+		return s.remotePreviewURLs(ctx, ids)
+	}
 	out := map[uint64]string{}
 	if len(ids) == 0 {
 		return out, nil
 	}
+	s.setPresence(presencePreviews)
 
 	err := s.do(ctx, nopLog, func(a *steamAPI) error {
 		if a.createDetailsQuery == nil || a.getQueryPreviewURL == nil {
@@ -965,6 +997,10 @@ func (s *Steamworks) PreviewURLs(ctx context.Context, ids []uint64) (map[uint64]
 }
 
 func (s *Steamworks) ListPublished(ctx context.Context, log Logger) ([]Item, error) {
+	if !s.inProcess {
+		return s.remoteListPublished(ctx, log)
+	}
+	s.setPresence(presenceList)
 	if log == nil {
 		log = nopLog
 	}

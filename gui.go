@@ -33,5 +33,6 @@ var runGUI = func() error {
 	}
 
 	w.ShowAndRun()
+	gui.Shutdown()
 	return nil
 }

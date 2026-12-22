@@ -248,7 +248,11 @@ Set it up once:
    if you tick "Download anonymously".
 3. **Steamworks**: start the Steam client and click **Test connection**.
    Release builds use the Steam API library next to the binary. Leave the path
-   empty unless you want to use a different one.
+   empty unless you want to use a different one. Steamworks work runs in a
+   helper process that exits afterwards, so Steam does not keep Garry's Mod
+   marked as running and you can start the game while GWorX stays open.
+   While that helper is talking to Steam, friends see the current Workshop
+   activity under Garry's Mod, such as "Downloading a Workshop addon".
 4. Optional: change the data folders, the default author, and the default
    ignore list.
 5. Click **Save**.

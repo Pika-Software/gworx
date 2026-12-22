@@ -313,7 +313,7 @@ func (s *settingsPage) object() fyne.CanvasObject {
 
 	detectAPI := widget.NewButton("Detect", s.detectSteamAPI)
 	testBtn := widget.NewButtonWithIcon("Test connection", theme.ConfirmIcon(), s.testSteamworks)
-	s.steamworksCard = card("Steamworks", "Talks to the running Steam client using the bundled Steam API. Leave the path empty to use the bundled library. While connected, Steam shows you in Garry's Mod (\"In the Workshop\").",
+	s.steamworksCard = card("Steamworks", "Talks to the running Steam client using the bundled Steam API. Leave the path empty to use the bundled library. Steamworks runs in a short-lived helper, so Garry's Mod can start while GWorX stays open. During a Workshop call, Steam shows the current activity, such as downloading or uploading.",
 		framePad(widget.NewForm(
 			widget.NewFormItem("steam_api library", container.NewBorder(nil, nil, nil, detectAPI, s.a.pathEntry(s.steamAPIPath, false, nil, nil))),
 			widget.NewFormItem("", container.NewHBox(testBtn)),
