@@ -182,6 +182,11 @@ jobs:
         - /var/lib/flatpak
     steps:
       - uses: actions/checkout@v5
+      - name: Trust the checkout directory
+        # The Flatpak container runs as root, while the workspace is owned by
+        # the runner user. actions/checkout only marks the directory safe in a
+        # temporary git config, so later git commands fail with "dubious ownership".
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Version
         run: |
           ver="$(.github/version.sh)"
