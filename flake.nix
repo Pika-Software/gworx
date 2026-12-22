@@ -15,7 +15,7 @@
     }:
     let
       lib = nixpkgs.lib;
-      version = "0.3.1";
+      version = "0.4.0";
 
       systems = [
         "x86_64-linux"
