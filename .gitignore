@@ -5,6 +5,7 @@
 # Flatpak build cache / generated version stamp
 .flatpak-builder/
 .flatpak-version
+.flatpak-release-date
 
 # Local / CI build output
 /dist/

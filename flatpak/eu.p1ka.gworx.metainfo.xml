@@ -27,6 +27,7 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
-    <release version="0.3.1" date="2026-11-12" />
+    <!-- version and date are filled by flatpak/patch-metainfo.sh at build time -->
+    <release version="0.0.0" date="1970-01-01" />
   </releases>
 </component>

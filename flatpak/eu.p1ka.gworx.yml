@@ -1,6 +1,8 @@
 # Flatpak manifest for GWorX (eu.p1ka.gworx).
 # Build: flatpak-builder --user --install --force-clean build-dir flatpak/eu.p1ka.gworx.yml
 # Bundle: flatpak build-bundle repo gworx.flatpak eu.p1ka.gworx
+# Version: CI writes .flatpak-version from the git tag. For local builds:
+#   printf '%s\n' 1.2.3 > .flatpak-version
 app-id: eu.p1ka.gworx
 runtime: org.freedesktop.Platform
 runtime-version: "25.08"
@@ -37,10 +39,11 @@ modules:
     build-commands:
       - |
         set -euo pipefail
-        ver=0.3.1
+        ver=dev
         if [ -f .flatpak-version ]; then
-          ver=$(cat .flatpak-version)
+          ver=$(tr -d '[:space:]' < .flatpak-version)
         fi
+        bash flatpak/patch-metainfo.sh "$ver"
         go build -tags wayland -trimpath -ldflags "-s -w -X main.version=${ver}" -o gworx .
       - install -Dm755 gworx /app/bin/gworx
       - |

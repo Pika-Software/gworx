@@ -187,6 +187,11 @@ jobs:
           ver="$(.github/version.sh)"
           echo "VERSION=$ver" >> "$GITHUB_ENV"
           printf '%s\n' "$ver" > .flatpak-version
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            git log -1 --format=%cs "$GITHUB_REF_NAME" > .flatpak-release-date
+          else
+            date -u +%Y-%m-%d > .flatpak-release-date
+          fi
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           bundle: gworx-${{ env.VERSION }}-x86_64.flatpak
