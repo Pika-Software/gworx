@@ -41,7 +41,9 @@ func newSideTabs(items ...sideTab) *sideTabs {
 		objs[i] = it.Content
 		t.buttons[i] = newSideTabButton(it.Text, it.Icon, func() { t.SelectIndex(i) })
 	}
-	t.stack = container.NewStack(objs...)
+	// A border with only center children fills the pane like a stack, but
+	// skips layout for hidden pages.
+	t.stack = container.NewBorder(nil, nil, nil, nil, objs...)
 	t.applySelection()
 	return t
 }

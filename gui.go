@@ -14,6 +14,16 @@ import (
 
 var runGUI = func() error {
 	a := app.NewWithID("eu.p1ka.gworx")
+
+	// Fyne can skip its goroutine check for every refresh during layout.
+	metadata := a.Metadata()
+	if metadata.Migrations == nil {
+		metadata.Migrations = make(map[string]bool)
+	}
+
+	metadata.Migrations["fyneDo"] = true
+	app.SetMetadata(metadata)
+
 	a.Settings().SetTheme(ui.AppTheme())
 
 	w := a.NewWindow("GWorX - Garry's Mod Toolkit")

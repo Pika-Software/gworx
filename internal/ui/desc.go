@@ -84,17 +84,43 @@ func (s *descScroll) MinSize() fyne.Size {
 type descScrollRenderer struct {
 	s      *descScroll
 	scroll *container.Scroll
+	reflow *fyne.Animation
 }
 
-func (r *descScrollRenderer) Destroy() {}
+func (r *descScrollRenderer) Destroy() {
+	if r.reflow != nil {
+		r.reflow.Stop()
+	}
+}
 
 func (r *descScrollRenderer) Layout(size fyne.Size) {
+	if size == r.scroll.Size() || r.reflow != nil {
+		return
+	}
+	if r.scroll.Size().IsZero() {
+		r.layoutText(size)
+		return
+	}
+
+	// Resize events can arrive faster than the window paints. Wrap the text
+	// at the latest size before the next frame.
+	r.reflow = fyne.NewAnimation(0, func(float32) {
+		r.reflow = nil
+		if size := r.s.Size(); size != r.scroll.Size() {
+			r.layoutText(size)
+		}
+	})
+	r.reflow.Start()
+}
+
+func (r *descScrollRenderer) layoutText(size fyne.Size) {
 	w := size.Width
 	if w < 1 {
 		w = 1
 	}
-	// Width first, so MinSize height is the height of the wrapped text.
-	r.s.label.Resize(fyne.NewSize(w, size.Height))
+	// Rewrap at the new width before measuring. Keeping the last height
+	// avoids rewrapping just to shrink the label to the viewport and back.
+	r.s.label.Resize(fyne.NewSize(w, r.s.label.Size().Height))
 	h := r.s.label.MinSize().Height
 	if h < size.Height {
 		h = size.Height

@@ -69,6 +69,24 @@ func TestWindowMinSizeStaysShrinkable(t *testing.T) {
 	}
 }
 
+func TestWorkshopResizeOnlyLaysOutSelectedPage(t *testing.T) {
+	a, win, _ := newResizeTestApp(t)
+	a.download.desc.Set(strings.Repeat("A Workshop description that wraps across multiple lines.\n", 100))
+	win.Resize(fyne.NewSize(1000, 720))
+	before := a.download.desc.Object().Size()
+
+	a.workshopTabs.SelectIndex(1) // Upload
+	win.Resize(fyne.NewSize(700, 500))
+	if got := a.download.desc.Object().Size(); got != before {
+		t.Errorf("hidden download description resized from %v to %v", before, got)
+	}
+
+	a.workshopTabs.SelectIndex(0) // Download
+	if got := a.download.desc.Object().Size(); got.Width >= before.Width {
+		t.Errorf("selected description width = %v, want less than %v", got.Width, before.Width)
+	}
+}
+
 func newResizeTestApp(t *testing.T) (*App, fyne.Window, fyne.CanvasObject) {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

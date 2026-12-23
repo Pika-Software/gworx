@@ -4,8 +4,9 @@ import (
 	"slices"
 	"testing"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
-	"github.com/Pika-Software/gworx/internal/config"
+
 	"github.com/Pika-Software/gworx/internal/workshop"
 )
 
@@ -37,17 +38,20 @@ func TestCollectionDownloadSelection(t *testing.T) {
 }
 
 func TestEditingDownloadInputClearsCollectionSelection(t *testing.T) {
-	fa := test.NewApp()
-	defer fa.Quit()
-	d := newDownloadPage(&App{cfg: &config.Config{}, previews: newPreviewCache()})
-	d.object()
+	a, win, _ := newResizeTestApp(t)
+	d := a.download
+	win.Resize(fyne.NewSize(1000, 720))
 	d.input.SetText("123")
 	d.showCollection([]workshop.Item{{ID: 10, Title: "Map"}})
+	win.Resize(fyne.NewSize(700, 500))
 	if d.download.Visible() {
 		t.Fatal("collection exposes single-item download")
 	}
 	d.input.SetText("456")
 	if !d.download.Visible() || d.selection.Visible() {
 		t.Fatal("new input retained previous collection")
+	}
+	if got, want := d.details.Size().Width, d.selection.Size().Width; got != want {
+		t.Errorf("restored description pane width = %v, want %v", got, want)
 	}
 }

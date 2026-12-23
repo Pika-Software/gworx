@@ -86,10 +86,10 @@ func newDownloadPage(a *App) *downloadPage {
 		d.preview.Hide()
 		d.title.SetText("")
 		d.meta.SetText("")
-		d.desc.Set("")
 		if d.details != nil {
 			d.details.Show()
 		}
+		d.desc.Set("")
 	}
 	return d
 }
@@ -258,7 +258,7 @@ func (d *downloadPage) object() fyne.CanvasObject {
 	info := newCappedVScroll(container.NewVBox(d.title, d.meta), 120, 140)
 	card := container.NewBorder(nil, nil, container.NewVBox(d.preview), nil, info)
 	d.details = container.NewBorder(widget.NewLabel("Description"), nil, nil, nil, d.desc.Object())
-	d.body = container.NewBorder(card, nil, nil, nil, container.NewStack(d.details, d.selection))
+	d.body = container.NewBorder(card, nil, nil, nil, d.details, d.selection)
 
 	return container.NewBorder(top, nil, nil, nil, d.body)
 }
