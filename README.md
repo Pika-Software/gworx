@@ -343,11 +343,11 @@ gworx-cli mcp      # CLI-only install
 `gworx mcp` speaks MCP on stdin/stdout. Point Cursor, Zed, or another MCP
 client at that command. Progress and SDK logs go to stderr.
 
-The first dedicated-server tool starts `gworx serverd` in the background.
-That daemon owns the server processes, so they keep running if the MCP
-session reconnects. Stopping `serverd` stops every server it started.
-The GUI still manages servers in its own process. Run a given port from
-the GUI or from `serverd`.
+Opening the **Dedicated Server** tab or calling a dedicated-server MCP tool
+starts `gworx serverd` in the background. The desktop app and MCP tools share
+the server list, controls, and console when they use the same GWorX config
+directory. Servers keep running when the desktop app closes or MCP reconnects.
+Stopping `serverd` stops the servers it started.
 
 Uploads through steamcmd need a cached login from `gworx login` first.
 Secrets in the config (`web_api_key`, `steam_account_token`) are masked.
@@ -485,7 +485,7 @@ GWorX console shows less there.
 | Extracted addons                                   | `~/gworx/uploads`                                                                               |
 | Built GMAs                                         | `~/gworx/builds`                                                                                |
 | Dedicated servers (default location)               | `~/gworx/servers/<name>` (list in `servers.json` next to the config)                            |
-| MCP server daemon socket and log                   | `serverd.sock` and `serverd.log` next to the config                                             |
+| Dedicated server daemon socket and log             | `serverd.sock` and `serverd.log` next to the config                                             |
 | steamcmd workshop cache                            | `~/gworx/steamcmd`                                                                              |
 
 You can change the folders in **Settings** or with `gworx config set data_dir â€¦`.
@@ -496,7 +496,7 @@ You can change the folders in **Settings** or with `gworx config set data_dir â€
 nix develop                              # Go, gcc, Wayland GUI libs; sets GOFLAGS=-tags=wayland
 go run .                                 # GUI (Wayland on Linux)
 go run . download 104603291              # CLI
-go test ./...
+go run ./tests/run.go                    # run the Go tests with the headless GUI
 CGO_ENABLED=0 go build -tags nogui .     # CLI-only build
 ```
 
@@ -508,7 +508,7 @@ Code layout:
 - `internal/ui`: the Fyne GUI.
 - `internal/cli`: the commands.
 - `internal/mcp`: the MCP server (`gworx mcp`).
-- `internal/serverd`: the background dedicated-server daemon used by MCP.
+- `internal/serverd`: the background dedicated-server daemon used by the desktop app and MCP.
 - `internal/workshop`: the steamcmd and Steamworks backends and the Web API client.
 - `internal/gmaops`: building and extracting GMAs.
 

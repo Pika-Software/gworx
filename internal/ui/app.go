@@ -4,7 +4,6 @@ package ui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -83,35 +82,28 @@ func New(fa fyne.App, win fyne.Window, cfg *config.Config, st *store.Store) *App
 	return a
 }
 
-// Shutdown releases the Steam API if it was used.
+// Shutdown releases the Steam API and stops polling the server daemon.
 func (a *App) Shutdown() {
-	a.svc.Servers.StopAll()
+	if a.servers != nil {
+		a.servers.unwatch()
+	}
 	a.svc.Close()
 }
 
-// RequestClose closes the window, asking first when an operation or
-// dedicated servers are still running.
+// RequestClose asks before cancelling a desktop operation.
 func (a *App) RequestClose() {
-	var running []string
-	if a.busy.Load() {
-		running = append(running, "an operation is still running (it will be cancelled)")
-	}
-	if n := a.svc.Servers.Running(); n > 0 {
-		running = append(running, fmt.Sprintf("%d dedicated server(s) still running (they will be stopped)", n))
-	}
-	if len(running) == 0 {
+	if !a.busy.Load() {
 		a.quit()
 		return
 	}
-	dialog.ShowConfirm("Quit GWorX", "Quit anyway?\n\n- "+strings.Join(running, "\n- "), func(ok bool) {
+	dialog.ShowConfirm("Quit GWorX", "Quit and cancel the current operation?", func(ok bool) {
 		if ok {
 			a.quit()
 		}
 	}, a.win)
 }
 
-// quit cancels the running task, stops servers and closes the window without
-// blocking the UI thread.
+// quit cancels the running task and closes the window.
 func (a *App) quit() {
 	a.taskMu.Lock()
 	if a.cancelTask != nil {
@@ -119,10 +111,13 @@ func (a *App) quit() {
 	}
 	a.taskMu.Unlock()
 
+	if a.servers != nil {
+		a.servers.unwatch()
+	}
 	wait := dialog.NewCustomWithoutButtons("Quitting", widget.NewProgressBarInfinite(), a.win)
 	wait.Show()
 	go func() {
-		a.Shutdown()
+		a.svc.Close()
 		fyne.Do(func() {
 			wait.Hide()
 			a.win.Close()
@@ -159,13 +154,29 @@ func (a *App) Content() fyne.CanvasObject {
 	a.workshopTabs.Refresh()
 	a.toolsTabs.Refresh()
 
+	serversTab := container.NewTabItem("Dedicated Server", inset(a.servers.object()))
 	a.tabs = container.NewAppTabs(
 		container.NewTabItem("Steam Workshop", inset(a.workshopTabs)),
 		container.NewTabItem("GMA Tools", inset(a.toolsTabs)),
-		container.NewTabItem("Dedicated Server", inset(a.servers.object())),
+		serversTab,
 		container.NewTabItem("Log", inset(a.log.object(a))),
 		container.NewTabItem("Settings", inset(a.settings.object())),
 	)
+	a.fa.Lifecycle().SetOnStarted(func() {
+		a.tabs.OnSelected = func(tab *container.TabItem) {
+			if tab == serversTab {
+				a.servers.watch()
+			}
+		}
+		a.tabs.OnUnselected = func(tab *container.TabItem) {
+			if tab == serversTab {
+				a.servers.unwatch()
+			}
+		}
+		if a.tabs.Selected() == serversTab {
+			a.servers.watch()
+		}
+	})
 
 	a.win.SetOnDropped(a.handleDrop)
 

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -18,6 +20,7 @@ import (
 	"github.com/Pika-Software/gworx/internal/config"
 	"github.com/Pika-Software/gworx/internal/core"
 	"github.com/Pika-Software/gworx/internal/server"
+	"github.com/Pika-Software/gworx/internal/serverd"
 )
 
 // serverPage is the Dedicated Server tab: an instance picker and the page of
@@ -25,62 +28,160 @@ import (
 type serverPage struct {
 	a *App
 
-	picker  *widget.Select
-	ids     []string
-	body    *fyne.Container
-	view    *instanceView
-	history *consoleHistoryStore
+	picker    *widget.Select
+	body      *fyne.Container
+	view      *instanceView
+	history   *consoleHistoryStore
+	message   *widget.Label
+	servers   []serverd.Status
+	preferred string
+
+	watchCtx context.Context
+	cancel   context.CancelFunc
+	reading  bool
 }
 
 func newServerPage(a *App) *serverPage {
-	p := &serverPage{a: a, body: container.NewStack()}
+	p := &serverPage{a: a, body: container.NewStack(), message: wrapLabel("Loading dedicated servers…")}
 	p.history = loadConsoleHistory(filepath.Join(config.Dir(), "console-history.json"))
 	p.picker = widget.NewSelect(nil, func(string) { p.showSelected() })
-	p.picker.PlaceHolder = "(no servers yet)"
-	p.reload("")
+	p.picker.PlaceHolder = "Select server"
 	return p
 }
 
-func (p *serverPage) mgr() *server.Manager { return p.a.svc.Servers }
-
-// reload refreshes the picker and selects id (or keeps the current selection).
-func (p *serverPage) reload(id string) {
-	if id == "" && p.picker.SelectedIndex() >= 0 && p.picker.SelectedIndex() < len(p.ids) {
-		id = p.ids[p.picker.SelectedIndex()]
+func (p *serverPage) watch() {
+	if p.watchCtx != nil {
+		return
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p.watchCtx, p.cancel = ctx, cancel
+	p.refresh()
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				fyne.Do(func() {
+					if ctx.Err() == nil {
+						p.refresh()
+					}
+				})
+			}
+		}
+	}()
+}
 
-	p.ids = nil
-	var names []string
-	sel := -1
-	for i, in := range p.mgr().Instances() {
-		p.ids = append(p.ids, in.ID)
-		names = append(names, in.Name)
-		if in.ID == id {
-			sel = i
+func (p *serverPage) unwatch() {
+	if p.cancel != nil {
+		p.cancel()
+	}
+	p.watchCtx, p.cancel, p.reading = nil, nil, false
+}
+
+func (p *serverPage) refresh() {
+	ctx := p.watchCtx
+	if ctx == nil || p.reading {
+		return
+	}
+	id := p.preferred
+	if id == "" && p.view != nil {
+		id = p.view.id
+	}
+	p.reading = true
+	go func() {
+		query, cancel := context.WithTimeout(ctx, 6*time.Second)
+		defer cancel()
+		servers, selected, err := readServers(query, id)
+		if ctx.Err() != nil {
+			return
+		}
+		fyne.Do(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			p.reading = false
+			if err != nil {
+				p.message.SetText("Could not read dedicated servers. " + err.Error())
+				p.message.Show()
+				return
+			}
+			p.apply(servers, selected)
+		})
+	}()
+}
+
+func readServers(ctx context.Context, id string) ([]serverd.Status, *serverd.Status, error) {
+	client, err := serverd.ConnectOrStartContext(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var servers []serverd.Status
+	if err := client.CallJSONContext(ctx, serverd.Request{Op: "list"}, &servers); err != nil {
+		return nil, nil, err
+	}
+	if len(servers) == 0 {
+		return servers, nil, nil
+	}
+	if !slices.ContainsFunc(servers, func(st serverd.Status) bool { return st.ID == id }) {
+		id = servers[0].ID
+	}
+	var selected serverd.Status
+	if err := client.CallJSONContext(ctx, serverd.Request{Op: "get", ID: id, Lines: maxLogLines}, &selected); err != nil {
+		// The selection may have been deleted by another client since list.
+		return servers, nil, nil
+	}
+	return servers, &selected, nil
+}
+
+func (p *serverPage) apply(servers []serverd.Status, selected *serverd.Status) {
+	p.message.Hide()
+	id := p.preferred
+	if id == "" && p.view != nil {
+		id = p.view.id
+	}
+	p.servers = servers
+	names := make([]string, len(servers))
+	index := -1
+	for i, st := range servers {
+		names[i] = st.Name
+		if st.ID == id {
+			index = i
+			p.preferred = ""
 		}
 	}
-	if sel < 0 && len(p.ids) > 0 {
-		sel = 0
+	if index < 0 && len(servers) > 0 {
+		index = 0
 	}
 
-	p.picker.Options = names
-	if sel >= 0 {
-		p.picker.SetSelectedIndex(sel) // triggers showSelected
-	} else {
+	pickerChanged := !slices.Equal(names, p.picker.Options) || index != p.picker.SelectedIndex()
+	if pickerChanged {
+		p.picker.SetOptions(names)
+	}
+	if index >= 0 {
+		if pickerChanged {
+			p.picker.SetSelectedIndex(index)
+		}
+		p.showSelected()
+		if selected != nil && selected.ID == p.view.id {
+			p.view.apply(*selected)
+		}
+		return
+	}
+	if pickerChanged {
 		p.picker.ClearSelected()
+	}
+	if p.view != nil || len(p.body.Objects) == 0 {
 		p.showSelected()
 	}
-	p.picker.Refresh()
 }
 
 func (p *serverPage) showSelected() {
-	if p.view != nil {
-		p.view.detach()
-		p.view = nil
-	}
-
 	i := p.picker.SelectedIndex()
-	if i < 0 || i >= len(p.ids) {
+	if i < 0 || i >= len(p.servers) {
+		p.detachView()
 		p.body.Objects = []fyne.CanvasObject{container.NewCenter(container.NewVBox(
 			widget.NewLabelWithStyle("No dedicated servers yet", fyne.TextAlignCenter, fyne.TextStyle{Bold: true}),
 			widget.NewLabelWithStyle("Create one; GWorX installs it with steamcmd.", fyne.TextAlignCenter, fyne.TextStyle{}),
@@ -90,13 +191,45 @@ func (p *serverPage) showSelected() {
 		return
 	}
 
-	in, ok := p.mgr().Get(p.ids[i])
-	if !ok {
+	st := p.servers[i]
+	if p.view != nil && p.view.id == st.ID {
+		p.view.updateStatus(st)
 		return
 	}
-	p.view = newInstanceView(p, in)
+	p.detachView()
+	p.view = newInstanceView(p, st.Instance)
+	p.view.apply(st)
 	p.body.Objects = []fyne.CanvasObject{p.view.object()}
 	p.body.Refresh()
+}
+
+func (p *serverPage) detachView() {
+	if p.view != nil {
+		p.view.input.dismissSuggest()
+		p.view.inf.Stop()
+		p.view = nil
+	}
+}
+
+func (p *serverPage) run(call func(*serverd.Client) error, done func()) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		client, err := serverd.ConnectOrStartContext(ctx)
+		if err == nil {
+			err = call(client)
+		}
+		fyne.Do(func() {
+			if err != nil {
+				if err.Error() != context.Canceled.Error() {
+					p.a.showError(err)
+				}
+			} else if done != nil {
+				done()
+			}
+			p.refresh()
+		})
+	}()
 }
 
 // create asks for a name, location and branch, then offers to install.
@@ -142,22 +275,23 @@ func (p *serverPage) create() {
 		}
 		in := server.NewInstance(strings.TrimSpace(name.Text), strings.TrimSpace(dir.Text))
 		in.Branch = strings.TrimSpace(branch.Text)
-		in, err := p.mgr().Create(in)
-		if err != nil {
-			p.a.showError(err)
-			return
-		}
-		p.reload(in.ID)
-
-		if in.Installed() {
-			dialog.ShowInformation("Server added", "Found an existing server in "+in.Dir+". Press Start to run it, or Install / Update to update it.", p.a.win)
-			return
-		}
-		dialog.ShowConfirm("Install server", fmt.Sprintf("Download Garry's Mod Dedicated Server (%s branch, a few GB) into\n%s now?", in.Branch, in.Dir), func(ok bool) {
-			if ok && p.view != nil && p.view.id == in.ID {
-				p.view.install(false)
+		var created serverd.Status
+		p.run(func(client *serverd.Client) error {
+			return client.CallJSON(serverd.Request{Op: "create", Instance: &in}, &created)
+		}, func() {
+			p.preferred = created.ID
+			if created.Installed {
+				dialog.ShowInformation("Server added", "Found an existing server in "+created.Dir+". Press Start to run it, or Install / Update to update it.", p.a.win)
+				return
 			}
-		}, p.a.win)
+			dialog.ShowConfirm("Install server", fmt.Sprintf("Download Garry's Mod Dedicated Server (%s branch, a few GB) into\n%s now?", created.Branch, created.Dir), func(ok bool) {
+				if ok {
+					p.run(func(client *serverd.Client) error {
+						return client.CallJSON(serverd.Request{Op: "install", ID: created.ID}, nil)
+					}, nil)
+				}
+			}, p.a.win)
+		})
 	}, p.a.win)
 	d.Resize(fyne.NewSize(560, 0))
 	d.Show()
@@ -168,23 +302,23 @@ func (p *serverPage) object() fyne.CanvasObject {
 	newBtn := widget.NewButtonWithIcon("New server…", theme.ContentAddIcon(), p.create)
 	top := container.NewBorder(nil, nil, widget.NewLabel("Server"), newBtn, p.picker)
 
-	var content fyne.CanvasObject = p.body
-	if err := p.a.svc.ServersErr; err != nil {
-		content = container.NewBorder(wrapLabel("Could not read servers.json: "+err.Error()), nil, nil, nil, p.body)
-	}
-	return container.NewBorder(container.NewVBox(top, widget.NewSeparator()), nil, nil, nil, content)
+	return container.NewBorder(container.NewVBox(top, widget.NewSeparator(), p.message), nil, nil, nil, p.body)
 }
 
 // instanceView is the page of one server instance.
 type instanceView struct {
-	p  *serverPage
-	id string
+	p      *serverPage
+	id     string
+	stored server.Instance
+	state  string
+	lines  []string
 
 	status   *widget.Label
 	progress *widget.ProgressBar
 	inf      *widget.ProgressBarInfinite
 
 	startBtn, stopBtn, restartBtn, installBtn, deleteBtn *widget.Button
+	sendBtn                                              *widget.Button
 	validate                                             *widget.Check
 
 	name, dir, workshop, extra      *widget.Entry
@@ -203,8 +337,7 @@ type instanceView struct {
 }
 
 func newInstanceView(p *serverPage, in server.Instance) *instanceView {
-	v := &instanceView{p: p, id: in.ID}
-	r := p.mgr().Runner(in.ID)
+	v := &instanceView{p: p, id: in.ID, stored: in}
 
 	v.status = widget.NewLabel("")
 	v.status.TextStyle.Bold = true
@@ -266,10 +399,6 @@ func newInstanceView(p *serverPage, in server.Instance) *instanceView {
 	// console
 	v.learned = &consoleNames{}
 	v.console = newLogViewWith(false)
-	v.console.setLines(r.Lines())
-	for _, line := range r.Lines() {
-		v.noteConsole(line)
-	}
 	v.suggest = newSuggestList(v.pickSuggest)
 	v.input = newConsoleEntry(v.commandNames)
 	v.input.suggest = v.suggest
@@ -278,15 +407,8 @@ func newInstanceView(p *serverPage, in server.Instance) *instanceView {
 	}
 	v.input.SetPlaceHolder("Command (Up/Down history, Tab completes)")
 	v.input.OnSubmitted = func(string) { v.send() }
+	v.sendBtn = widget.NewButtonWithIcon("Send", theme.MailSendIcon(), v.send)
 
-	r.SetHandlers(
-		func(line string) {
-			v.noteConsole(line)
-			v.console.add(line)
-		},
-		func(st server.State) { fyne.Do(func() { v.setState(st) }) },
-	)
-	v.setState(r.State())
 	return v
 }
 
@@ -301,12 +423,50 @@ func numberEntry() *widget.Entry {
 	return e
 }
 
-// detach stops this view from receiving runner events.
-func (v *instanceView) detach() {
-	if v.input != nil {
-		v.input.dismissSuggest()
+func (v *instanceView) apply(st serverd.Status) {
+	v.updateStatus(st)
+	if slices.Equal(v.lines, st.Console) {
+		return
 	}
-	v.p.mgr().Runner(v.id).SetHandlers(nil, nil)
+	if len(v.lines) <= len(st.Console) && slices.Equal(v.lines, st.Console[:len(v.lines)]) {
+		for _, line := range st.Console[len(v.lines):] {
+			v.noteConsole(line)
+			v.console.add(line)
+		}
+	} else {
+		for _, line := range st.Console {
+			v.noteConsole(line)
+		}
+		v.console.setLines(st.Console)
+	}
+	v.lines = st.Console
+}
+
+func (v *instanceView) updateStatus(st serverd.Status) {
+	if st.Instance != v.stored {
+		clean := v.instance() == v.stored
+		v.stored = st.Instance
+		if clean {
+			v.load(v.stored)
+		}
+	}
+	if v.state != st.State {
+		v.setState(st.State)
+	}
+	if st.State == server.Installing.String() {
+		if st.Progress == nil || *st.Progress < 0 {
+			if !v.inf.Visible() {
+				v.progress.Hide()
+				v.inf.Show()
+				v.inf.Start()
+			}
+		} else {
+			v.inf.Stop()
+			v.inf.Hide()
+			v.progress.SetValue(min(*st.Progress, 1))
+			v.progress.Show()
+		}
+	}
 }
 
 func (v *instanceView) noteConsole(line string) {
@@ -362,7 +522,7 @@ func (v *instanceView) refreshEntrypoints() {
 
 // instance reads the form. Numbers that don't parse are left as 0 (caught by Validate).
 func (v *instanceView) instance() server.Instance {
-	in, _ := v.p.mgr().Get(v.id)
+	in := v.stored
 	atoi := func(e *widget.Entry) int {
 		n, _ := strconv.Atoi(strings.TrimSpace(e.Text))
 		return n
@@ -396,51 +556,26 @@ func (v *instanceView) preview() {
 		v.command.SetText(in.CommandLine(cfg.SteamAccountToken, cfg.ServerWrapper))
 	}
 	if cfg.SteamAccountToken == "" {
-		v.tokenNote.SetText("No Steam Account Token set (Settings → Dedicated servers): the server won't be listed in the public server browser.")
+		v.tokenNote.SetText("Servers without a Steam Account Token rank lower in the public server browser.")
 	} else {
 		v.tokenNote.SetText("The Steam Account Token from Settings is added as +sv_setsteamaccount.")
 	}
 }
 
-func (v *instanceView) save() bool {
+func (v *instanceView) save() {
 	in := v.instance()
-	if err := v.p.mgr().Update(in); err != nil {
-		v.p.a.showError(err)
-		return false
-	}
-	v.p.reload(v.id)
-	return true
+	v.p.run(func(client *serverd.Client) error {
+		return client.CallJSON(serverd.Request{Op: "update", Instance: &in}, nil)
+	}, nil)
 }
 
-// saveIfChanged stores pending form edits before starting.
-func (v *instanceView) saveIfChanged() bool {
-	stored, _ := v.p.mgr().Get(v.id)
-	cur := v.instance()
-	if stored == cur {
-		return true
-	}
-	if err := v.p.mgr().Update(cur); err != nil {
-		v.p.a.showError(err)
-		return false
-	}
-	// keep the picker label in sync without rebuilding this view
-	if stored.Name != cur.Name {
-		for i, id := range v.p.ids {
-			if id == v.id {
-				v.p.picker.Options[i] = cur.Name
-				v.p.picker.Refresh()
-			}
-		}
-	}
-	return true
-}
-
-func (v *instanceView) setState(st server.State) {
-	v.status.SetText(st.String())
+func (v *instanceView) setState(st string) {
+	v.state = st
+	v.status.SetText(st)
 	switch st {
-	case server.Running:
+	case server.Running.String():
 		v.status.Importance = widget.SuccessImportance
-	case server.Installing, server.Starting, server.Stopping:
+	case server.Installing.String(), server.Starting.String(), server.Stopping.String():
 		v.status.Importance = widget.WarningImportance
 	default:
 		v.status.Importance = widget.MediumImportance
@@ -454,12 +589,16 @@ func (v *instanceView) setState(st server.State) {
 			b.Disable()
 		}
 	}
-	enable(v.startBtn, st == server.Stopped)
-	enable(v.installBtn, st == server.Stopped)
-	enable(v.deleteBtn, st == server.Stopped)
-	enable(v.stopBtn, st == server.Running || st == server.Installing)
-	enable(v.restartBtn, st == server.Running)
-	if st == server.Installing {
+	stopped := st == server.Stopped.String()
+	running := st == server.Running.String()
+	installing := st == server.Installing.String()
+	enable(v.startBtn, stopped)
+	enable(v.installBtn, stopped)
+	enable(v.deleteBtn, stopped)
+	enable(v.stopBtn, running || installing)
+	enable(v.restartBtn, running)
+	enable(v.sendBtn, running)
+	if installing {
 		v.stopBtn.SetText("Cancel")
 	} else {
 		v.stopBtn.SetText("Stop")
@@ -469,70 +608,52 @@ func (v *instanceView) setState(st server.State) {
 	}
 }
 
-func (v *instanceView) run(fn func() error) {
-	go func() {
-		if err := fn(); err != nil && !errors.Is(err, context.Canceled) {
-			fyne.Do(func() { v.p.a.showError(err) })
+func (v *instanceView) runWithSettings(op string, validate bool) {
+	in, stored := v.instance(), v.stored
+	v.p.run(func(client *serverd.Client) error {
+		if in != stored {
+			if err := client.CallJSON(serverd.Request{Op: "update", Instance: &in}, nil); err != nil {
+				return err
+			}
 		}
-	}()
+		return client.CallJSON(serverd.Request{Op: op, ID: v.id, Validate: validate}, nil)
+	}, nil)
 }
 
 func (v *instanceView) start() {
-	if !v.saveIfChanged() {
-		return
-	}
-	v.run(func() error { return v.p.mgr().Start(v.id) })
+	v.runWithSettings("start", false)
 }
 
 func (v *instanceView) stop() {
-	v.run(func() error { return v.p.mgr().Runner(v.id).Stop() })
+	v.p.run(func(client *serverd.Client) error {
+		return client.CallJSON(serverd.Request{Op: "stop", ID: v.id}, nil)
+	}, nil)
 }
 
 func (v *instanceView) restart() {
-	if !v.saveIfChanged() {
-		return
-	}
-	v.run(func() error { return v.p.mgr().Restart(v.id) })
+	v.runWithSettings("restart", false)
 }
 
 func (v *instanceView) install(validate bool) {
-	if !v.saveIfChanged() {
-		return
-	}
-	v.inf.Show()
-	v.inf.Start()
-	v.run(func() error {
-		return v.p.mgr().Install(context.Background(), v.id, validate, func(f float64) {
-			fyne.Do(func() {
-				if f < 0 {
-					v.progress.Hide()
-					v.inf.Show()
-					v.inf.Start()
-					return
-				}
-				v.inf.Stop()
-				v.inf.Hide()
-				v.progress.Show()
-				v.progress.SetValue(f)
-			})
-		})
-	})
+	v.runWithSettings("install", validate)
 }
 
 func (v *instanceView) send() {
 	cmd := strings.TrimSpace(v.input.Text)
-	if cmd == "" {
+	if cmd == "" || v.state != server.Running.String() {
 		return
 	}
-	if err := v.p.mgr().Runner(v.id).Send(cmd); err != nil {
-		v.p.a.showError(err)
-		return
-	}
-	v.input.hist.push(cmd)
-	if v.p.history != nil {
-		v.p.history.put(v.id, v.input.hist.items)
-	}
-	v.input.SetText("")
+	v.p.run(func(client *serverd.Client) error {
+		return client.CallJSON(serverd.Request{Op: "send", ID: v.id, Command: cmd}, nil)
+	}, func() {
+		v.input.hist.push(cmd)
+		if v.p.history != nil {
+			v.p.history.put(v.id, v.input.hist.items)
+		}
+		if strings.TrimSpace(v.input.Text) == cmd {
+			v.input.SetText("")
+		}
+	})
 }
 
 func (v *instanceView) openFolder() {
@@ -545,7 +666,7 @@ func (v *instanceView) openFolder() {
 }
 
 func (v *instanceView) remove() {
-	in, _ := v.p.mgr().Get(v.id)
+	in := v.stored
 	files := widget.NewCheck("Also delete the server files in "+in.Dir, nil)
 	dialog.ShowCustomConfirm("Delete server", "Delete", "Cancel",
 		container.NewVBox(widget.NewLabel(fmt.Sprintf("Remove %q from GWorX?", in.Name)), files),
@@ -553,10 +674,10 @@ func (v *instanceView) remove() {
 			if !ok {
 				return
 			}
-			if err := v.p.mgr().Delete(v.id, files.Checked); err != nil {
-				v.p.a.showError(err)
-			}
-			v.p.reload("")
+			req := serverd.Request{Op: "delete", ID: v.id, Files: files.Checked}
+			v.p.run(func(client *serverd.Client) error {
+				return client.CallJSON(req, nil)
+			}, nil)
 		}, v.p.a.win)
 }
 
@@ -599,12 +720,12 @@ func (v *instanceView) object() fyne.CanvasObject {
 		v.tokenNote,
 	)
 
-	sendBtn := widget.NewButtonWithIcon("Send", theme.MailSendIcon(), v.send)
 	clearBtn := widget.NewButtonWithIcon("", theme.ContentClearIcon(), func() {
-		v.p.mgr().Runner(v.id).ClearConsole()
-		v.console.clear()
+		v.p.run(func(client *serverd.Client) error {
+			return client.CallJSON(serverd.Request{Op: "clear_console", ID: v.id}, nil)
+		}, nil)
 	})
-	inputRow := container.NewBorder(nil, nil, nil, container.NewHBox(sendBtn, clearBtn), v.input)
+	inputRow := container.NewBorder(nil, nil, nil, container.NewHBox(v.sendBtn, clearBtn), v.input)
 	gap := theme.InnerPadding()
 	bottom := container.New(insetLayout{gap, 0, gap, 0}, container.NewVBox(v.suggest, inputRow))
 	console := container.NewBorder(

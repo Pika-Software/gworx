@@ -46,24 +46,21 @@ type Runner struct {
 	term   io.ReadWriteCloser
 	exited chan struct{}
 
-	installCancel context.CancelFunc
-
-	// OnLine and OnState are called from background goroutines.
-	onLine  func(string)
-	onState func(State)
-}
-
-// SetHandlers registers callbacks for console output and state changes.
-func (r *Runner) SetHandlers(onLine func(string), onState func(State)) {
-	r.mu.Lock()
-	r.onLine, r.onState = onLine, onState
-	r.mu.Unlock()
+	installCancel   context.CancelFunc
+	installProgress float64
 }
 
 func (r *Runner) State() State {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.state
+}
+
+// InstallProgress returns the last reported fraction, or -1 until it is known.
+func (r *Runner) InstallProgress() float64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.installProgress
 }
 
 // PID is the process id of a starting or running server, or 0.
@@ -92,11 +89,7 @@ func (r *Runner) ClearConsole() {
 func (r *Runner) setState(s State) {
 	r.mu.Lock()
 	r.state = s
-	cb := r.onState
 	r.mu.Unlock()
-	if cb != nil {
-		cb(s)
-	}
 }
 
 // Print adds a line to the console.
@@ -106,11 +99,7 @@ func (r *Runner) Print(line string) {
 	if len(r.lines) > maxConsoleLines {
 		r.lines = r.lines[len(r.lines)-maxConsoleLines:]
 	}
-	cb := r.onLine
 	r.mu.Unlock()
-	if cb != nil {
-		cb(line)
-	}
 }
 
 // feed splits raw terminal output into console lines.
@@ -138,11 +127,7 @@ func (r *Runner) start(inst Instance, token, wrapper string) error {
 		return fmt.Errorf("server is %s", strings.ToLower(st.String()))
 	}
 	r.state = Starting
-	cb := r.onState
 	r.mu.Unlock()
-	if cb != nil {
-		cb(Starting)
-	}
 
 	fail := func(err error) error {
 		r.setState(Stopped)
@@ -209,9 +194,9 @@ func (r *Runner) start(inst Instance, token, wrapper string) error {
 		}
 		r.mu.Lock()
 		r.cmd, r.term = nil, nil
-		r.mu.Unlock()
+		r.state = Stopped
 		close(exited)
-		r.setState(Stopped)
+		r.mu.Unlock()
 	}()
 
 	return nil
@@ -250,11 +235,7 @@ func (r *Runner) Stop() error {
 	}
 	cmd, term, exited := r.cmd, r.term, r.exited
 	r.state = Stopping
-	cb := r.onState
 	r.mu.Unlock()
-	if cb != nil {
-		cb(Stopping)
-	}
 	if cmd == nil {
 		return nil
 	}

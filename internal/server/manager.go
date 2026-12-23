@@ -280,17 +280,20 @@ func portFree(port int) error {
 
 // Restart stops (if needed) and starts the instance again.
 func (m *Manager) Restart(id string) error {
-	if err := m.Runner(id).Stop(); err != nil {
+	r := m.Runner(id)
+	if err := r.Stop(); err != nil {
 		return err
 	}
+	r.Wait()
 	return m.Start(id)
 }
 
-// Install installs or updates the server files with steamcmd. progress gets 0..1 or -1.
-func (m *Manager) Install(ctx context.Context, id string, validate bool, progress workshop.Progress) error {
+// BeginInstall reserves the runner and returns the install operation. The caller
+// must run the returned function, which releases the reservation on completion.
+func (m *Manager) BeginInstall(ctx context.Context, id string, validate bool) (func() error, error) {
 	in, ok := m.Get(id)
 	if !ok {
-		return fmt.Errorf("unknown server %q", id)
+		return nil, fmt.Errorf("unknown server %q", id)
 	}
 	r := m.Runner(id)
 
@@ -298,51 +301,51 @@ func (m *Manager) Install(ctx context.Context, id string, validate bool, progres
 	if r.state != Stopped {
 		st := r.state
 		r.mu.Unlock()
-		return fmt.Errorf("stop the server first (it is %s)", strings.ToLower(st.String()))
+		return nil, fmt.Errorf("stop the server first (it is %s)", strings.ToLower(st.String()))
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	done := make(chan struct{})
 	r.state = Installing
 	r.installCancel = cancel
-	cb := r.onState
+	r.installProgress = -1
+	r.exited = done
 	r.mu.Unlock()
-	if cb != nil {
-		cb(Installing)
-	}
-	defer func() {
-		r.mu.Lock()
-		r.installCancel = nil
-		r.mu.Unlock()
-		r.setState(Stopped)
-	}()
+	steamcmd := m.Settings().SteamCMD
 
-	if err := os.MkdirAll(in.Dir, 0o755); err != nil {
-		return err
-	}
-
-	branch := in.Branch
-	if branch == "" {
-		branch = "public"
-	}
-	r.Print(fmt.Sprintf("* Installing Garry's Mod Dedicated Server (%s branch) into %s", branch, in.Dir))
-	err := m.Settings().SteamCMD.AppUpdate(ctx, in.Dir, AppID, branch, validate, r.Print, progress)
-	if err != nil {
-		r.Print("* Install failed: " + err.Error())
-		return err
-	}
-	r.Print("* Server files are up to date")
-	return nil
-}
-
-// Running returns the number of instances that are not stopped.
-func (m *Manager) Running() int {
-	n := 0
-	for _, in := range m.Instances() {
-		if m.Runner(in.ID).State() != Stopped {
-			n++
+	return func() error {
+		defer func() {
+			cancel()
+			r.mu.Lock()
+			r.installCancel = nil
+			r.state = Stopped
+			close(done)
+			r.mu.Unlock()
+		}()
+		if err := os.MkdirAll(in.Dir, 0o755); err != nil {
+			return err
 		}
-	}
-	return n
+
+		branch := in.Branch
+		if branch == "" {
+			branch = "public"
+		}
+		r.Print(fmt.Sprintf("* Installing Garry's Mod Dedicated Server (%s branch) into %s", branch, in.Dir))
+		err := steamcmd.AppUpdate(ctx, in.Dir, AppID, branch, validate, r.Print, func(fraction float64) {
+			r.mu.Lock()
+			r.installProgress = fraction
+			r.mu.Unlock()
+		})
+		if ctx.Err() != nil {
+			r.Print("* Install cancelled")
+			return ctx.Err()
+		}
+		if err != nil {
+			r.Print("* Install failed: " + err.Error())
+			return err
+		}
+		r.Print("* Server files are up to date")
+		return nil
+	}, nil
 }
 
 // StopAll stops every running instance in parallel.

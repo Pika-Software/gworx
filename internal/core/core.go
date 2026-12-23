@@ -14,7 +14,6 @@ import (
 
 	"github.com/Pika-Software/gworx/internal/config"
 	"github.com/Pika-Software/gworx/internal/gmaops"
-	"github.com/Pika-Software/gworx/internal/server"
 	"github.com/Pika-Software/gworx/internal/store"
 	"github.com/Pika-Software/gworx/internal/workshop"
 )
@@ -41,13 +40,10 @@ func (r Reporter) logger() workshop.Logger       { return r.log }
 func (r Reporter) progresser() workshop.Progress { return r.progress }
 
 type Service struct {
-	Cfg     *config.Config
-	Store   *store.Store
-	SW      *workshop.Steamworks
-	Prompt  workshop.Prompter
-	Servers *server.Manager
-	// ServersErr is set when servers.json could not be read.
-	ServersErr error
+	Cfg    *config.Config
+	Store  *store.Store
+	SW     *workshop.Steamworks
+	Prompt workshop.Prompter
 }
 
 func New(cfg *config.Config, st *store.Store, prompt workshop.Prompter) *Service {
@@ -57,9 +53,6 @@ func New(cfg *config.Config, st *store.Store, prompt workshop.Prompter) *Service
 		SW:     workshop.NewSteamworks(cfg.SteamAPIPath, filepath.Join(cfg.DataDir, "staging")),
 		Prompt: prompt,
 	}
-	s.Servers, s.ServersErr = server.Open(config.Dir(), func() server.Settings {
-		return server.Settings{SteamCMD: s.SteamCMD(), Token: s.Cfg.SteamAccountToken, Wrapper: s.Cfg.ServerWrapper}
-	})
 	return s
 }
 
