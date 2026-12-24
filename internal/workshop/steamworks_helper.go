@@ -13,20 +13,17 @@ import (
 	"strings"
 )
 
-const (
-	// SteamworksHelperCmd is the hidden CLI command that talks to Steam.
-	SteamworksHelperCmd = "steamworks-helper"
-
-	steamworksInProcessEnv = "GWORX_STEAMWORKS_INPROCESS"
-)
+// SteamworksHelperCmd is the hidden CLI command that talks to Steam.
+const SteamworksHelperCmd = "steamworks-helper"
 
 type helperRequest struct {
-	Op         string         `json:"op"`
-	LibPath    string         `json:"lib_path,omitempty"`
-	StagingDir string         `json:"staging_dir,omitempty"`
-	ID         uint64         `json:"id,omitempty"`
-	IDs        []uint64       `json:"ids,omitempty"`
-	Upload     *UploadRequest `json:"upload,omitempty"`
+	Op          string         `json:"op"`
+	LibPath     string         `json:"lib_path,omitempty"`
+	StagingDir  string         `json:"staging_dir,omitempty"`
+	ID          uint64         `json:"id,omitempty"`
+	IDs         []uint64       `json:"ids,omitempty"`
+	Upload      *UploadRequest `json:"upload,omitempty"`
+	CancelOnEOF bool           `json:"cancel_on_eof,omitempty"`
 }
 
 type helperEvent struct {
@@ -59,9 +56,19 @@ func RunSteamworksHelper(in io.Reader, out io.Writer) error {
 
 	s := NewSteamworks(req.LibPath, req.StagingDir)
 	s.inProcess = true
-	defer s.Close()
 
 	ctx := context.Background()
+	if req.CancelOnEOF {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			// The parent closes the pipe when the operation is cancelled or it exits.
+			_, _ = io.Copy(io.Discard, in)
+			cancel()
+		}()
+	}
+
 	var ev helperEvent
 	var err error
 	switch req.Op {
@@ -92,6 +99,7 @@ func RunSteamworksHelper(in io.Reader, out io.Writer) error {
 
 	ev.User = s.CurrentUser()
 	ev.Library = s.Library()
+	s.Close()
 	ev.Done = true
 	if err != nil {
 		ev.Error = err.Error()
@@ -165,6 +173,7 @@ func (s *Steamworks) remote(ctx context.Context, req helperRequest, log Logger, 
 	req.LibPath = s.libPath
 	req.StagingDir = s.StagingDir
 	s.mu.Unlock()
+	req.CancelOnEOF = true
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -178,6 +187,8 @@ func (s *Steamworks) remote(ctx context.Context, req helperRequest, log Logger, 
 	if err != nil {
 		return helperEvent{}, err
 	}
+	cmd.Cancel = stdin.Close
+	cmd.WaitDelay = 2 * closeTimeout
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return helperEvent{}, err
@@ -193,7 +204,9 @@ func (s *Steamworks) remote(ctx context.Context, req helperRequest, log Logger, 
 	errCh := make(chan error, 1)
 	go func() {
 		err := json.NewEncoder(stdin).Encode(req)
-		_ = stdin.Close()
+		if err != nil {
+			_ = stdin.Close()
+		}
 		errCh <- err
 	}()
 	go func() {
@@ -230,18 +243,20 @@ func (s *Steamworks) remote(ctx context.Context, req helperRequest, log Logger, 
 			break
 		}
 	}
+	_ = stdin.Close()
 	if err := <-errCh; err != nil && helperErr == nil {
 		helperErr = fmt.Errorf("steamworks helper: %w", err)
 	}
 	waitErr := cmd.Wait()
-	if helperErr == nil && result.Done == false {
-		if ctx.Err() != nil {
-			helperErr = ctx.Err()
-		} else if sc.Err() != nil {
+	if ctxErr := ctx.Err(); ctxErr != nil && (!result.Done || result.Error == context.Canceled.Error()) {
+		helperErr = ctxErr
+	} else if helperErr == nil && !result.Done {
+		switch {
+		case sc.Err() != nil:
 			helperErr = fmt.Errorf("steamworks helper: %w", sc.Err())
-		} else if waitErr != nil {
+		case waitErr != nil:
 			helperErr = fmt.Errorf("steamworks helper: %w", waitErr)
-		} else {
+		default:
 			helperErr = errors.New("steamworks helper exited without a result")
 		}
 	}
@@ -260,13 +275,13 @@ func (s *Steamworks) remote(ctx context.Context, req helperRequest, log Logger, 
 
 func helperEnv() []string {
 	env := os.Environ()
-	out := make([]string, 0, len(env)+1)
-	prefix := steamworksInProcessEnv + "="
+	out := make([]string, 0, len(env))
 	for _, e := range env {
-		if strings.HasPrefix(e, prefix) || strings.HasPrefix(e, "SteamAppId=") || strings.HasPrefix(e, "SteamGameId=") {
+		name, _, _ := strings.Cut(e, "=")
+		if strings.EqualFold(name, "SteamAppId") || strings.EqualFold(name, "SteamGameId") {
 			continue
 		}
 		out = append(out, e)
 	}
-	return append(out, prefix+"1")
+	return out
 }

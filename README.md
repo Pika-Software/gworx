@@ -502,6 +502,11 @@ CGO_ENABLED=0 go build -tags nogui .     # CLI-only build
 
 Outside the Nix shell on Linux, pass the tag yourself: `go run -tags wayland .`.
 
+The Go tests live under `tests/_packages`, mirroring the packages they cover.
+The runner makes them available to Go in their original packages during tests.
+To run the suite with the headless GUI and race detector, use
+`go run ./tests/run.go -tags ci -race ./...`.
+
 Code layout:
 
 - `internal/core`: the workflows shared by the GUI and the CLI.

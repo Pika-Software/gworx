@@ -55,7 +55,6 @@ func NewSteamworks(libPath, stagingDir string) *Steamworks {
 	return &Steamworks{
 		libPath:    libPath,
 		StagingDir: stagingDir,
-		inProcess:  os.Getenv(steamworksInProcessEnv) == "1",
 	}
 }
 
@@ -208,6 +207,10 @@ func (s *Steamworks) do(ctx context.Context, log Logger, fn func(a *steamAPI) er
 				done <- fmt.Errorf("steamworks: %v", r)
 			}
 		}()
+		if err := ctx.Err(); err != nil {
+			done <- err
+			return
+		}
 		if err := s.connect(ctx, log); err != nil {
 			done <- err
 			return
