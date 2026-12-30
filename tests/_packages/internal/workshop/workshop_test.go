@@ -2,9 +2,11 @@ package workshop
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -147,4 +149,41 @@ func bytesRepeat(n int) []byte {
 		b[i] = 'a'
 	}
 	return b
+}
+
+func TestGetUserFilesDoesNotExposeAPIKeyInErrors(t *testing.T) {
+	const key = "test+web/api=key"
+	old := httpClient
+	t.Cleanup(func() { httpClient = old })
+
+	for _, name := range []string{"transport", "HTTP status", "decode"} {
+		t.Run(name, func(t *testing.T) {
+			httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Query().Get("key") != key {
+					t.Fatal("request did not include API key")
+				}
+				if name == "transport" {
+					return nil, errors.New("request failed for " + r.URL.String() + " with key " + key)
+				}
+				if name == "HTTP status" {
+					return &http.Response{
+						StatusCode: http.StatusForbidden,
+						Status:     "403 " + key,
+						Body:       io.NopCloser(strings.NewReader(r.URL.String() + " " + key)),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"response":{"publishedfiledetails":[{"file_size":"` + key + `"}]}}`)),
+				}, nil
+			})}
+			_, err := GetUserFiles(t.Context(), key, "123")
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if strings.Contains(err.Error(), key) || strings.Contains(err.Error(), url.QueryEscape(key)) {
+				t.Fatal("error exposed the API key")
+			}
+		})
+	}
 }

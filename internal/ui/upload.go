@@ -180,11 +180,12 @@ func (u *uploadPage) loadPublished(rec store.Published) {
 	u.title.SetText(rec.Title)
 	u.description.SetText(rec.Description)
 	u.preview.SetText(rec.PreviewPath)
-	if rec.Visibility >= 0 && rec.Visibility < len(workshop.VisibilityNames) {
-		u.visibility.SetSelectedIndex(rec.Visibility + 1)
-	} else {
-		u.visibility.SetSelectedIndex(0)
-	}
+	// Visibility can change on Steam between refresh and upload.
+	u.visibility.SetSelectedIndex(0)
+	u.gmaPath.SetText("")
+	u.gmaProject = nil
+	u.build.category.ClearSelected()
+	u.build.setProject(&gmaops.Project{Author: u.a.defaultAuthor(), Version: 1, Ignore: append([]string{}, u.a.cfg.DefaultIgnore...)})
 	u.changeNote.SetText("")
 
 	if rec.Project != nil {
@@ -193,7 +194,7 @@ func (u *uploadPage) loadPublished(rec store.Published) {
 		if rec.Project.Version > 0 {
 			u.build.version.SetText(strconv.Itoa(int(rec.Project.Version) + 1))
 		}
-	} else if rec.GMAPath != "" {
+	} else {
 		u.mode.SetSelected(modeGMA)
 		u.gmaPath.SetText(rec.GMAPath)
 	}
@@ -252,6 +253,11 @@ func (u *uploadPage) run() {
 		confirm = fmt.Sprintf("Update Workshop item %d (%s)?", id, req.Title)
 	}
 
+	source := req.GMAPath
+	if buildMode {
+		source = project.SourceDir
+	}
+	confirm += "\nSource: " + source
 	dialog.ShowConfirm("Upload", confirm, func(ok bool) {
 		if !ok {
 			return

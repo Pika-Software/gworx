@@ -85,11 +85,12 @@ func (s *SteamCMD) exe() (string, error) {
 }
 
 var (
-	errorRe = regexp.MustCompile(`^ERROR[!( ]|FAILED \(|(?i:login failure)|(?i:invalid password)`)
-	dlOkRe  = regexp.MustCompile(`Success\. Downloaded item (\d+) to "([^"]+)"`)
-	vdfIDRe = regexp.MustCompile(`"publishedfileid"\s+"(\d+)"`)
-	outIDRe = regexp.MustCompile(`(?i)PublishFileID\s*:?\s*(\d+)`)
-	loginOk = regexp.MustCompile(`(?i)(Logged in OK|Waiting for user info\.\.\.OK)`)
+	errorRe  = regexp.MustCompile(`^ERROR[!( ]|FAILED \(|(?i:login failure)|(?i:invalid password)`)
+	dlOkRe   = regexp.MustCompile(`Success\. Downloaded item (\d+) to "([^"]+)"`)
+	vdfIDRe  = regexp.MustCompile(`"publishedfileid"\s+"(\d+)"`)
+	outIDRe  = regexp.MustCompile(`(?i)PublishFileID\s*:?\s*(\d+)`)
+	uploadOK = regexp.MustCompile(`(?im)^[ \t]*Committing update\.\.\.\s*Success\.[ \t]*$`)
+	loginOk  = regexp.MustCompile(`(?i)(Logged in OK|Waiting for user info\.\.\.OK)`)
 )
 
 type runOutput struct {
@@ -464,7 +465,14 @@ func (s *SteamCMD) Upload(ctx context.Context, req UploadRequest, log Logger, pr
 		return 0, errors.New(out.errors[len(out.errors)-1])
 	}
 
-	id := req.ID
+	if req.ID != 0 {
+		if !uploadOK.MatchString(strings.Join(out.lines, "\n")) {
+			return 0, fmt.Errorf("steamcmd did not report a successful update of workshop item %d, see the log", req.ID)
+		}
+		return req.ID, nil
+	}
+
+	var id uint64
 	if raw, err := os.ReadFile(vdf); err == nil {
 		if m := vdfIDRe.FindSubmatch(raw); m != nil {
 			if v, _ := strconv.ParseUint(string(m[1]), 10, 64); v != 0 {

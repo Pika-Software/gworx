@@ -2,6 +2,8 @@ package gmaops
 
 import (
 	"bytes"
+	"encoding/binary"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -138,6 +140,30 @@ func TestBuildFailsWithoutAllowedFiles(t *testing.T) {
 	}
 }
 
+func TestBuildRejectsNormalizedPathCollision(t *testing.T) {
+	src := t.TempDir()
+	write(t, src, "lua/Example.lua", "return 1")
+	write(t, src, "lua/example.lua", "return 2")
+	entries, err := os.ReadDir(filepath.Join(src, "lua"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Skip("case-insensitive filesystem")
+	}
+	p := &Project{Title: "Collision", Version: 1, Category: "tool", Tags: []string{"fun"}, SourceDir: src}
+	if _, err := Scan(p); err == nil || !strings.Contains(err.Error(), "both map") {
+		t.Fatalf("scan error = %v", err)
+	}
+	out := filepath.Join(t.TempDir(), "out.gma")
+	if _, err := Build(p, out, nil); err == nil || !strings.Contains(err.Error(), "both map") {
+		t.Fatalf("build error = %v", err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("output must not be created: %v", err)
+	}
+}
+
 func TestValidate(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "file")
 	write(t, filepath.Dir(file), "file", "")
@@ -233,6 +259,43 @@ func TestExtractSkipsUnsafePaths(t *testing.T) {
 	}
 }
 
+func TestExtractReportsNewFiles(t *testing.T) {
+	src := t.TempDir()
+	write(t, src, "lua/new.lua", "new")
+	write(t, src, "lua/old.lua", "updated")
+	p := &Project{Title: "Extract", Version: 1, Category: "tool", Tags: []string{"fun"}, SourceDir: src}
+	out := filepath.Join(t.TempDir(), "out.gma")
+	if _, err := Build(p, out, nil); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	write(t, dest, "lua/old.lua", "old")
+	var created []string
+	n, err := Extract(out, dest, ExtractOptions{Created: func(path string) { created = append(created, filepath.ToSlash(path)) }})
+	if err != nil || n != 2 || !slices.Equal(created, []string{"lua/new.lua"}) {
+		t.Fatalf("extract n=%d err=%v created=%v", n, err, created)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "lua", "old.lua"))
+	if err != nil || string(got) != "updated" {
+		t.Fatalf("existing file = %q, %v", got, err)
+	}
+}
+
+func TestExtractCannotFollowLinkOutsideDestination(t *testing.T) {
+	p, _ := buildGMA(t, "a.lua", "return 1")
+	dest, outside := t.TempDir(), t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dest, "lua")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	n, err := Extract(p, dest, ExtractOptions{})
+	if err == nil || n != 0 {
+		t.Fatalf("extract n=%d err=%v", n, err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "a.lua")); !os.IsNotExist(err) {
+		t.Fatalf("file escaped the destination: %v", err)
+	}
+}
+
 func TestNormalizeLegacyLZMA(t *testing.T) {
 	plain, raw := buildGMA(t, "a.lua", "return 1")
 	dir := filepath.Dir(plain)
@@ -254,6 +317,11 @@ func TestNormalizeLegacyLZMA(t *testing.T) {
 	}
 	f.Close()
 
+	sibling := filepath.Join(dir, "item_legacy_gworx.gma")
+	write(t, dir, filepath.Base(sibling), "existing sibling")
+	if info, err := Inspect(legacy); err != nil || !info.Legacy {
+		t.Fatalf("inspect legacy = %+v, %v", info, err)
+	}
 	out := filepath.Join(dir, "out", "123.gma")
 	inf, err := Normalize(legacy, out)
 	if err != nil {
@@ -266,8 +334,22 @@ func TestNormalizeLegacyLZMA(t *testing.T) {
 	if err != nil || !bytes.Equal(got, raw) {
 		t.Fatalf("normalized file differs (err=%v)", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "item_legacy_gworx.gma")); !os.IsNotExist(err) {
-		t.Fatalf("temporary decompressed copy left behind: %v", err)
+	got, err = os.ReadFile(sibling)
+	if err != nil || string(got) != "existing sibling" {
+		t.Fatalf("legacy sibling = %q, %v", got, err)
+	}
+}
+
+func TestInspectInvalidArchivePreservesSibling(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "bad.gma", "bad archive")
+	write(t, dir, "bad_gworx.gma", "existing sibling")
+	if _, err := Inspect(filepath.Join(dir, "bad.gma")); err == nil {
+		t.Fatal("invalid archive must fail")
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "bad_gworx.gma"))
+	if err != nil || string(got) != "existing sibling" {
+		t.Fatalf("invalid archive sibling = %q, %v", got, err)
 	}
 }
 
@@ -307,5 +389,34 @@ func TestReadFile(t *testing.T) {
 
 	if _, err := ReadFile(out, "lua/missing.lua", 0); err == nil {
 		t.Fatal("missing file must fail")
+	}
+}
+
+func TestReadFileRejectsOutOfBoundsSize(t *testing.T) {
+	p, raw := buildGMA(t, "a.lua", "return 1")
+	name := []byte("lua/a.lua\x00")
+	start := bytes.Index(raw, name)
+	if start < 0 {
+		t.Fatal("file entry missing")
+	}
+	binary.LittleEndian.PutUint64(raw[start+len(name):], math.MaxInt64)
+	if err := os.WriteFile(p, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadFile(p, "lua/a.lua", 5); err == nil || !strings.Contains(err.Error(), "invalid file data range") {
+		t.Fatalf("read error = %v", err)
+	}
+}
+
+func TestConcurrentBuildAndVerify(t *testing.T) {
+	for _, name := range []string{"a", "b", "c", "d"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file, _ := buildGMA(t, "test.lua", strings.Repeat(name, 128<<10))
+			res, err := Verify(file, nil)
+			if err != nil || res.Bad != 0 {
+				t.Fatalf("Verify = %+v, %v", res, err)
+			}
+		})
 	}
 }

@@ -12,8 +12,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -388,20 +386,6 @@ func cmdDownload(ctx context.Context, name string, args []string) error {
 	return nil
 }
 
-func parseVisibility(s string) (int, error) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "public", "0":
-		return workshop.VisibilityPublic, nil
-	case "friends", "friendsonly", "friends-only", "1":
-		return workshop.VisibilityFriendsOnly, nil
-	case "private", "2":
-		return workshop.VisibilityPrivate, nil
-	case "unlisted", "3":
-		return workshop.VisibilityUnlisted, nil
-	}
-	return 0, fmt.Errorf("unknown visibility %q (public, friends, private, unlisted)", s)
-}
-
 func cmdUpload(ctx context.Context, name string, args []string) error {
 	e := newEnv(name, "[file.gma | addon-folder]", true)
 	idFlag := e.fs.String("id", "", "Workshop item to update (empty: create a new item)")
@@ -445,54 +429,34 @@ func cmdUpload(ctx context.Context, name string, args []string) error {
 		req.Description = string(raw)
 	}
 
-	rec, known := e.svc.Store.GetPublished(req.ID)
-	if req.ID != 0 && known && req.PreviewPath == "" {
-		req.PreviewPath = rec.PreviewPath
-	}
 	if *vis != "" {
-		if req.Visibility, err = parseVisibility(*vis); err != nil {
+		if req.Visibility, err = core.ParseVisibility(*vis); err != nil {
 			return err
 		}
 	}
 
-	opt := core.UploadOptions{}
-
-	switch {
-	case len(pos) == 1:
-		st, err := os.Stat(pos[0])
-		if err != nil {
-			return err
-		}
-		if st.IsDir() {
-			p, err := bf.project(e, pos[0])
-			if err != nil {
-				return err
-			}
-			opt.Project, opt.Build = p, true
-			req.GMAPath = e.svc.BuildOutput(p)
-		} else {
-			req.GMAPath = pos[0]
-		}
-	case req.ID != 0 && known && rec.Project != nil:
-		e.out.log("Rebuilding from " + rec.Project.SourceDir)
-		p := *rec.Project
-		opt.Project, opt.Build = &p, true
-		req.GMAPath = e.svc.BuildOutput(&p)
-	case req.ID != 0 && known && rec.GMAPath != "":
-		req.GMAPath = rec.GMAPath
-	default:
+	var source string
+	if len(pos) == 1 {
+		source = pos[0]
+	}
+	opt, err := e.svc.PrepareUpload(req, source, bf.options())
+	if errors.Is(err, core.ErrMissingSource) {
 		e.fs.Usage()
-		return fmt.Errorf("%w: give a GMA file or an addon folder", errUsage)
+		return fmt.Errorf("%w: %v", errUsage, err)
 	}
-
-	opt.Request = req
+	if err != nil {
+		return err
+	}
+	if source == "" && opt.Build {
+		e.out.log("Rebuilding from " + opt.Project.SourceDir)
+	}
 	id, err := e.svc.Upload(ctx, opt, e.reporter())
 	e.out.done()
 	if err != nil {
 		return err
 	}
 	if e.jsonOut() {
-		return printJSON(map[string]any{"id": id, "url": workshop.ItemURL(id), "gma": req.GMAPath})
+		return printJSON(map[string]any{"id": id, "url": workshop.ItemURL(id), "gma": opt.Request.GMAPath})
 	}
 	fmt.Println(id)
 	e.out.log(workshop.ItemURL(id))
@@ -610,19 +574,7 @@ func cmdHistory(ctx context.Context, name string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if *deleteFiles {
-			for _, d := range st.Downloads() {
-				if d.ID == id {
-					if d.GMAPath != "" {
-						os.Remove(d.GMAPath)
-					}
-					if d.ExtractedPath != "" {
-						os.RemoveAll(d.ExtractedPath)
-					}
-				}
-			}
-		}
-		if err := st.RemoveDownload(id); err != nil {
+		if err := e.svc.RemoveDownload(id, *deleteFiles); err != nil {
 			return err
 		}
 	}
@@ -696,83 +648,12 @@ func addBuildFlags(fs *flag.FlagSet) *buildFlags {
 	}
 }
 
-func splitList(s string) []string {
-	var out []string
-	for _, f := range strings.Split(s, ",") {
-		if f = strings.TrimSpace(f); f != "" {
-			out = append(out, f)
-		}
+func (b *buildFlags) options() core.ProjectOptions {
+	return core.ProjectOptions{
+		Title: *b.title, Description: *b.desc, Author: *b.author,
+		Type: *b.typ, Tags: *b.tags, Require: *b.require,
+		Ignore: *b.ignore, Version: *b.version, NoDefaultIgnore: *b.noDefaultIgnore,
 	}
-	return out
-}
-
-// project builds a gmaops.Project from addon.json, config defaults and flags.
-func (b *buildFlags) project(e *env, dir string) (*gmaops.Project, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, err
-	}
-
-	p, err := gmaops.LoadAddonJSON(abs)
-	if errors.Is(err, os.ErrNotExist) {
-		p = &gmaops.Project{SourceDir: abs}
-	} else if err != nil {
-		return nil, fmt.Errorf("addon.json: %w", err)
-	}
-	p.SourceDir = abs
-
-	var ignore []string
-	if !*b.noDefaultIgnore {
-		ignore = append(ignore, e.cfg.DefaultIgnore...)
-	}
-	for _, i := range append(p.Ignore, splitList(*b.ignore)...) {
-		if !slices.Contains(ignore, i) {
-			ignore = append(ignore, i)
-		}
-	}
-	p.Ignore = ignore
-
-	if *b.title != "" {
-		p.Title = *b.title
-	}
-	if *b.desc != "" {
-		p.Description = *b.desc
-	}
-	if *b.author != "" {
-		p.Author = *b.author
-	}
-	if p.Author == "" {
-		p.Author = e.svc.DefaultAuthor()
-	}
-	if *b.version > 0 {
-		p.Version = int32(*b.version)
-	}
-	if p.Version < 1 {
-		p.Version = 1
-	}
-	if *b.typ != "" {
-		p.Category = strings.ToLower(*b.typ)
-	}
-	if *b.tags != "" {
-		p.Tags = nil
-		for _, t := range splitList(*b.tags) {
-			p.Tags = append(p.Tags, strings.ToLower(t))
-		}
-	}
-	if *b.require != "" {
-		p.RequiredContent = nil
-		for _, r := range splitList(*b.require) {
-			id, err := workshop.ParseID(r)
-			if err != nil {
-				return nil, err
-			}
-			p.RequiredContent = append(p.RequiredContent, strconv.FormatUint(id, 10))
-		}
-	}
-	if p.Title == "" {
-		p.Title = filepath.Base(abs)
-	}
-	return p, p.Validate()
 }
 
 func cmdBuild(ctx context.Context, name string, args []string) error {
@@ -794,7 +675,9 @@ func cmdBuild(ctx context.Context, name string, args []string) error {
 	}
 	defer e.close()
 
-	p, err := bf.project(e, pos[0])
+	options := bf.options()
+	options.Folder = pos[0]
+	p, err := e.svc.Project(options)
 	if err != nil {
 		return err
 	}
@@ -923,9 +806,6 @@ func cmdInfo(ctx context.Context, name string, args []string) error {
 	return nil
 }
 
-// secretKeys are hidden when the whole config is printed.
-var secretKeys = []string{"web_api_key", "steam_account_token"}
-
 func cmdConfig(ctx context.Context, name string, args []string) error {
 	e := newEnv(name, "[get <key> | set <key> <value> | path]", false)
 	pos, err := e.parse(args)
@@ -937,22 +817,15 @@ func cmdConfig(ctx context.Context, name string, args []string) error {
 		return err
 	}
 
-	raw, err := json.Marshal(cfg)
+	if len(pos) == 3 && pos[0] == "set" {
+		return core.SetConfigKey(cfg, pos[1], pos[2])
+	}
+	m, err := core.ConfigMap(cfg, len(pos) == 0)
 	if err != nil {
 		return err
 	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return err
-	}
-
 	switch {
 	case len(pos) == 0:
-		for _, k := range secretKeys {
-			if s, _ := m[k].(string); s != "" {
-				m[k] = "********" // use "config get <key>" to see it
-			}
-		}
 		return printJSON(m)
 	case pos[0] == "path" && len(pos) == 1:
 		fmt.Println(filepath.Join(config.Dir(), "config.json"))
@@ -967,39 +840,6 @@ func cmdConfig(ctx context.Context, name string, args []string) error {
 			return nil
 		}
 		return printJSON(v)
-	case pos[0] == "set" && len(pos) == 3:
-		key, value := pos[1], pos[2]
-		old, ok := m[key]
-		if !ok {
-			return fmt.Errorf("unknown key %q", key)
-		}
-		switch old.(type) {
-		case bool:
-			b, err := strconv.ParseBool(value)
-			if err != nil {
-				return fmt.Errorf("%s expects true or false", key)
-			}
-			m[key] = b
-		case []any, nil:
-			if _, isList := old.([]any); isList || key == "default_ignore" {
-				m[key] = splitList(value)
-			} else {
-				m[key] = value
-			}
-		default:
-			m[key] = value
-		}
-		if key == "backend" && value != string(config.BackendSteamCMD) && value != string(config.BackendSteamworks) {
-			return fmt.Errorf("backend must be %s or %s", config.BackendSteamCMD, config.BackendSteamworks)
-		}
-		raw, err := json.Marshal(m)
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(raw, cfg); err != nil {
-			return err
-		}
-		return cfg.Save()
 	}
 
 	e.fs.Usage()

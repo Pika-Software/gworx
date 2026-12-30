@@ -17,14 +17,15 @@ import (
 
 // Download is a Workshop addon downloaded through GWorX.
 type Download struct {
-	ID            uint64    `json:"id"`
-	Title         string    `json:"title"`
-	Author        string    `json:"author,omitempty"`
-	Description   string    `json:"description,omitempty"`
-	GMAPath       string    `json:"gma_path"`
-	ExtractedPath string    `json:"extracted_path,omitempty"`
-	Size          int64     `json:"size"`
-	DownloadedAt  time.Time `json:"downloaded_at"`
+	ID             uint64    `json:"id"`
+	Title          string    `json:"title"`
+	Author         string    `json:"author,omitempty"`
+	Description    string    `json:"description,omitempty"`
+	GMAPath        string    `json:"gma_path"`
+	ExtractedFiles []string  `json:"extracted_files,omitempty"`
+	ExtractedPath  string    `json:"extracted_path,omitempty"`
+	Size           int64     `json:"size"`
+	DownloadedAt   time.Time `json:"downloaded_at"`
 }
 
 // Published is a Workshop addon created by the user.
@@ -49,94 +50,178 @@ type Store struct {
 	path string
 	d    data
 
-	// OnChange is called (without the lock held) after every modification.
+	// OnChange is called after each successful write, with both locks released.
 	OnChange func()
 }
 
 func Open(dir string) (*Store, error) {
 	s := &Store{path: filepath.Join(dir, "library.json")}
 
-	raw, err := os.ReadFile(s.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	} else if err != nil {
-		return s, err
-	}
-
-	if err := json.Unmarshal(raw, &s.d); err != nil {
-		s.d = data{}
-		return s, fsutil.SetAsideDamaged(s.path, err)
-	}
-	return s, nil
+	err := s.reload(true)
+	return s, err
 }
 
 // Reload replaces the in-memory library with the current library.json.
 func (s *Store) Reload() error {
-	raw, err := os.ReadFile(s.path)
-	if errors.Is(err, os.ErrNotExist) {
-		s.mu.Lock()
-		s.d = data{}
-		s.mu.Unlock()
-		return nil
-	} else if err != nil {
-		return err
-	}
-	var d data
-	if err := json.Unmarshal(raw, &d); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	s.d = d
-	s.mu.Unlock()
-	return nil
+	return s.reload(false)
 }
 
-func (s *Store) saveLocked() error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+func (s *Store) reload(recoverDamage bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	lock, err := s.lockFile()
+	if errors.Is(err, os.ErrNotExist) {
+		s.d = data{}
+		return nil
+	}
+	if err != nil {
 		return err
 	}
+	defer lock.Close()
 
-	raw, err := json.MarshalIndent(&s.d, "", "\t")
+	d, err := s.readData(recoverDamage)
+	if err == nil {
+		s.d = d
+	}
+	return err
+}
+
+func (s *Store) lockFile() (*os.File, error) {
+	// Keep the lock file in place so every process locks the same file.
+	file, err := os.OpenFile(s.path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockLibrary(file); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+func (s *Store) readData(recoverDamage bool) (data, error) {
+	raw, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return data{}, nil
+	}
+	if err != nil {
+		return data{}, err
+	}
+
+	var d data
+	if err := json.Unmarshal(raw, &d); err != nil {
+		if recoverDamage {
+			err = fsutil.SetAsideDamaged(s.path, err)
+		}
+		return data{}, err
+	}
+	return d, nil
+}
+
+func (s *Store) save(d data) error {
+	raw, err := json.MarshalIndent(d, "", "\t")
 	if err != nil {
 		return err
 	}
 
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(s.path), "library.json-*.tmp")
+	if err != nil {
 		return err
 	}
+	defer os.Remove(tmp.Name())
 
-	return os.Rename(tmp, s.path)
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), s.path)
 }
 
 func (s *Store) modify(fn func(d *data)) error {
-	s.mu.Lock()
-	fn(&s.d)
-	err := s.saveLocked()
-	s.mu.Unlock()
-
+	if err := s.writeTransaction(fn); err != nil {
+		return err
+	}
 	if s.OnChange != nil {
 		s.OnChange()
 	}
-
-	return err
+	return nil
 }
 
-// Downloads returns the history, newest first.
+func (s *Store) writeTransaction(fn func(d *data)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
+	lock, err := s.lockFile()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+
+	d, err := s.readData(false)
+	if err != nil {
+		return err
+	}
+	fn(&d)
+	if err := s.save(d); err != nil {
+		return err
+	}
+	s.d = d
+	return nil
+}
+
+// Downloads returns the history, newest first, without extraction manifests.
 func (s *Store) Downloads() []Download {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	out := slices.Clone(s.d.Downloads)
+	for i := range out {
+		out[i].ExtractedFiles = nil
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].DownloadedAt.After(out[j].DownloadedAt) })
 	return out
 }
 
+// GetDownload returns the download and its extraction manifest.
+func (s *Store) GetDownload(id uint64) (Download, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, rec := range s.d.Downloads {
+		if rec.ID == id {
+			rec.ExtractedFiles = slices.Clone(rec.ExtractedFiles)
+			return rec, true
+		}
+	}
+	return Download{}, false
+}
+
 // AddDownload inserts or replaces the history entry for the given item.
 func (s *Store) AddDownload(rec Download) error {
+	rec.ExtractedFiles = slices.Clone(rec.ExtractedFiles)
 	return s.modify(func(d *data) {
 		d.Downloads = slices.DeleteFunc(d.Downloads, func(x Download) bool { return x.ID == rec.ID })
 		d.Downloads = append(d.Downloads, rec)
+	})
+}
+
+// UpdateDescription fills a missing description on an existing download.
+func (s *Store) UpdateDescription(id uint64, description string) error {
+	return s.modify(func(d *data) {
+		for i := range d.Downloads {
+			rec := &d.Downloads[i]
+			if rec.ID == id && rec.Description == "" {
+				rec.Description = description
+				return
+			}
+		}
 	})
 }
 
@@ -176,6 +261,16 @@ func (s *Store) GetPublished(id uint64) (Published, bool) {
 // meaning "unchanged") keep their previous values. A new record with a
 // negative Visibility stores it as unknown.
 func (s *Store) UpsertPublished(rec Published) error {
+	return s.upsertPublished(rec, false)
+}
+
+// RecordUpload stores an upload and replaces the source project, including
+// clearing it when the upload used a finished GMA.
+func (s *Store) RecordUpload(rec Published) error {
+	return s.upsertPublished(rec, true)
+}
+
+func (s *Store) upsertPublished(rec Published, replaceProject bool) error {
 	return s.modify(func(d *data) {
 		for i := range d.Published {
 			old := &d.Published[i]
@@ -195,7 +290,7 @@ func (s *Store) UpsertPublished(rec Published) error {
 			if rec.PreviewPath == "" {
 				rec.PreviewPath = old.PreviewPath
 			}
-			if rec.Project == nil {
+			if rec.Project == nil && !replaceProject {
 				rec.Project = old.Project
 			}
 			if rec.Visibility < 0 {

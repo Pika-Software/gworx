@@ -3,19 +3,23 @@ package gmaops
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/IGLOU-EU/go-wildcard/v2"
+	"github.com/ulikunitz/xz/lzma"
 	"github.com/unknown-gd/go-gma"
 
 	"github.com/Pika-Software/gworx/internal/fsutil"
@@ -95,6 +99,7 @@ func matchIgnore(patterns []string, rel string, name string) bool {
 func Scan(p *Project) (*ScanResult, error) {
 	res := &ScanResult{}
 	root := filepath.Clean(p.SourceDir)
+	seen := make(map[string]string)
 
 	err := filepath.WalkDir(root, func(full string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -127,11 +132,15 @@ func Scan(p *Project) (*ScanResult, error) {
 			return nil
 		}
 
-		internal := strings.ToLower(rel)
-		if !gma.IsAllowedPath(internal) {
+		internal := strings.ToLower(path.Clean(strings.ReplaceAll(rel, "\\", "/")))
+		if !filepath.IsLocal(filepath.FromSlash(internal)) || !gma.IsAllowedPath(internal) {
 			res.Disallowed = append(res.Disallowed, rel)
 			return nil
 		}
+		if previous, ok := seen[internal]; ok {
+			return fmt.Errorf("%q and %q both map to archive path %q", previous, rel, internal)
+		}
+		seen[internal] = rel
 
 		info, err := d.Info()
 		if err != nil {
@@ -143,8 +152,22 @@ func Scan(p *Project) (*ScanResult, error) {
 		return nil
 	})
 
-	return res, err
+	if err != nil {
+		return res, err
+	}
+	for _, entry := range res.Included {
+		for dir := path.Dir(entry.Internal); dir != "."; dir = path.Dir(dir) {
+			if file, ok := seen[dir]; ok {
+				return res, fmt.Errorf("%q maps to archive file %q needed as a directory by %q", file, dir, seen[entry.Internal])
+			}
+		}
+	}
+	return res, nil
 }
+
+// go-gma uses go-pack's global CRC scratch buffer in AddFile and Write.
+// Keep progress callbacks outside the lock.
+var packMu sync.Mutex
 
 // Build creates the GMA file described by p and returns its scan result.
 // Files rejected by the whitelist are skipped (and reported), like gmad's -warninvalid.
@@ -180,7 +203,10 @@ func Build(p *Project, output string, progress func(done, total int)) (*ScanResu
 
 	total := len(scan.Included)
 	for i, e := range scan.Included {
-		if err := addon.AddFile(e.Disk, e.Internal); err != nil {
+		packMu.Lock()
+		err := addon.AddFile(e.Disk, e.Internal)
+		packMu.Unlock()
+		if err != nil {
 			return scan, fmt.Errorf("%s: %w", e.Internal, err)
 		}
 		if progress != nil {
@@ -192,9 +218,16 @@ func Build(p *Project, output string, progress func(done, total int)) (*ScanResu
 		return scan, err
 	}
 
-	tmp := output + ".part"
-	if err := addon.Write(tmp); err != nil {
-		os.Remove(tmp)
+	tmpDir, err := os.MkdirTemp(filepath.Dir(output), ".gworx-build-*")
+	if err != nil {
+		return scan, err
+	}
+	defer os.RemoveAll(tmpDir)
+	tmp := filepath.Join(tmpDir, "addon.gma")
+	packMu.Lock()
+	err = addon.Write(tmp)
+	packMu.Unlock()
+	if err != nil {
 		return scan, err
 	}
 
@@ -220,28 +253,68 @@ type FileInfo struct {
 	Size int64
 }
 
-// open opens a GMA file. Legacy (LZMA) addons are decompressed by go-gma into
-// a "<name>_gworx.gma" sibling; cleanup removes that temporary copy.
-func open(p string) (*gma.Addon, func(), error) {
-	addon, err := gma.Open(p)
-	if err != nil {
-		if addon == nil {
-			cleanupLegacy(p)
-		}
-		return nil, func() {}, err
-	}
-
-	cleanup := func() {}
-	if addon.Legacy && addon.Location != p {
-		loc := addon.Location
-		cleanup = func() { os.Remove(loc) }
-	}
-	return addon, cleanup, nil
+type archive struct {
+	gma.Addon
+	file *os.File
 }
 
-func cleanupLegacy(p string) {
-	ext := filepath.Ext(p)
-	os.Remove(p[:len(p)-len(ext)] + "_gworx.gma")
+func open(p string) (*archive, error) {
+	file, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	a := &archive{Addon: gma.Addon{Location: p}, file: file}
+	if err := a.read(); err != nil {
+		a.close()
+		return nil, err
+	}
+	return a, nil
+}
+
+func (a *archive) read() error {
+	legacy, err := gma.IsLegacy(a.file)
+	if err != nil {
+		return err
+	}
+	if _, err := a.file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if legacy {
+		reader, err := lzma.NewReader(a.file)
+		if err != nil {
+			return err
+		}
+		tmp, err := os.CreateTemp("", "gworx-*.gma")
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(tmp, reader)
+		a.file.Close()
+		a.file, a.Location, a.Legacy = tmp, tmp.Name(), true
+		if copyErr != nil {
+			return copyErr
+		}
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	}
+	if err := a.Addon.Read(a.file); err != nil {
+		return err
+	}
+	for _, f := range a.Files {
+		// Addon.Size excludes the trailing archive checksum.
+		if f.DataPosition < 0 || f.DataPosition > a.Size || f.Size < 0 || f.Size > a.Size-f.DataPosition {
+			return fmt.Errorf("%s: invalid file data range", f.Path)
+		}
+	}
+	return nil
+}
+
+func (a *archive) close() {
+	a.file.Close()
+	if a.Legacy {
+		os.Remove(a.Location)
+	}
 }
 
 func infoFrom(p string, a *gma.Addon) *Info {
@@ -264,12 +337,12 @@ func infoFrom(p string, a *gma.Addon) *Info {
 
 // Inspect reads the header and file table of a GMA file.
 func Inspect(p string) (*Info, error) {
-	addon, cleanup, err := open(p)
-	defer cleanup()
+	addon, err := open(p)
 	if err != nil {
 		return nil, err
 	}
-	return infoFrom(p, addon), nil
+	defer addon.close()
+	return infoFrom(p, &addon.Addon), nil
 }
 
 // DefaultReadLimit is the default cap for ReadFile.
@@ -295,26 +368,23 @@ func ReadFile(gmaPath, internal string, max int) (*FileContent, error) {
 		return nil, errors.New("file path is required")
 	}
 
-	addon, cleanup, err := open(gmaPath)
-	defer cleanup()
+	addon, err := open(gmaPath)
 	if err != nil {
 		return nil, err
 	}
+	defer addon.close()
 
 	for i := range addon.Files {
 		f := &addon.Files[i]
-		if strings.ToLower(f.Path) != want {
+		if strings.ToLower(strings.ReplaceAll(f.Path, "\\", "/")) != want {
 			continue
 		}
-		data, err := f.ReadData()
-		if err != nil {
+		limit := min(int64(max), f.Size)
+		data := make([]byte, int(limit))
+		if _, err := io.ReadFull(io.NewSectionReader(addon.file, f.DataPosition, limit), data); err != nil {
 			return nil, fmt.Errorf("%s: %w", f.Path, err)
 		}
-		out := &FileContent{Path: f.Path, Size: f.Size}
-		if len(data) > max {
-			data = data[:max]
-			out.Truncated = true
-		}
+		out := &FileContent{Path: f.Path, Size: f.Size, Truncated: limit < f.Size}
 		if utf8.Valid(data) && !bytes.ContainsRune(data, 0) {
 			out.Text = string(data)
 		} else {
@@ -327,28 +397,17 @@ func ReadFile(gmaPath, internal string, max int) (*FileContent, error) {
 
 // Normalize copies src to dst as a plain (non-LZMA) GMA file and returns its info.
 func Normalize(src, dst string) (*Info, error) {
-	addon, cleanup, err := open(src)
+	addon, err := open(src)
 	if err != nil {
-		cleanup()
 		return nil, err
 	}
+	defer addon.close()
 
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		cleanup()
 		return nil, err
 	}
 
-	from := addon.Location
-	if addon.Legacy && from != src {
-		// already a decompressed temporary copy, move it into place
-		if err := os.Rename(from, dst); err != nil {
-			err = fsutil.CopyFile(from, dst)
-			cleanup()
-			if err != nil {
-				return nil, err
-			}
-		}
-	} else if err := fsutil.CopyFile(from, dst); err != nil {
+	if err := fsutil.CopyFile(addon.Location, dst); err != nil {
 		return nil, err
 	}
 
@@ -361,15 +420,17 @@ type ExtractOptions struct {
 	Progress  func(done, total int)
 	// Warn receives non-fatal problems (bad checksums, unsafe paths).
 	Warn func(string)
+	// Created receives the destination-relative path of each newly written file.
+	Created func(relative string)
 }
 
 // Extract unpacks every file of the GMA into dest and returns the number of files written.
 func Extract(p, dest string, opt ExtractOptions) (int, error) {
-	addon, cleanup, err := open(p)
-	defer cleanup()
+	addon, err := open(p)
 	if err != nil {
 		return 0, err
 	}
+	defer addon.close()
 
 	warn := opt.Warn
 	if warn == nil {
@@ -379,6 +440,11 @@ func Extract(p, dest string, opt ExtractOptions) (int, error) {
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return 0, err
 	}
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
 
 	written := 0
 	total := len(addon.Files)
@@ -388,26 +454,25 @@ func Extract(p, dest string, opt ExtractOptions) (int, error) {
 
 		rel := path.Clean(strings.ReplaceAll(f.Path, "\\", "/"))
 		local := filepath.FromSlash(rel)
-		if !filepath.IsLocal(local) {
+		if local == "." || !filepath.IsLocal(local) {
 			warn(fmt.Sprintf("skipped unsafe path %q", f.Path))
 			continue
 		}
 
-		data, err := f.ReadData()
+		var data io.Reader = io.NewSectionReader(addon.file, f.DataPosition, f.Size)
+		checksum := crc32.NewIEEE()
+		if opt.VerifyCRC && f.Checksum != 0 {
+			data = io.TeeReader(data, checksum)
+		}
+		created, err := extractFile(root, local, data, f.Size)
 		if err != nil {
 			return written, fmt.Errorf("%s: %w", f.Path, err)
 		}
-		// Check the data already in memory instead of f.IsValid, which reads the file again.
-		if opt.VerifyCRC && f.Checksum != 0 && crc32.ChecksumIEEE(data) != f.Checksum {
+		if opt.VerifyCRC && f.Checksum != 0 && checksum.Sum32() != f.Checksum {
 			warn(fmt.Sprintf("checksum mismatch: %s", f.Path))
 		}
-
-		target := filepath.Join(dest, local)
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return written, err
-		}
-		if err := os.WriteFile(target, data, 0o644); err != nil {
-			return written, err
+		if created && opt.Created != nil {
+			opt.Created(local)
 		}
 
 		written++
@@ -417,6 +482,32 @@ func Extract(p, dest string, opt ExtractOptions) (int, error) {
 	}
 
 	return written, nil
+}
+
+func extractFile(root *os.Root, local string, data io.Reader, size int64) (bool, error) {
+	dir := filepath.Dir(local)
+	if err := root.MkdirAll(dir, 0o755); err != nil {
+		return false, err
+	}
+	tmp := filepath.Join(dir, ".gworx-"+rand.Text())
+	out, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return false, err
+	}
+	defer root.Remove(tmp)
+	_, copyErr := io.CopyN(out, data, size)
+	if err := errors.Join(copyErr, out.Close()); err != nil {
+		return false, err
+	}
+	_, err = root.Lstat(local)
+	created := errors.Is(err, os.ErrNotExist)
+	if err != nil && !created {
+		return false, err
+	}
+	if err := root.Rename(tmp, local); err != nil {
+		return false, err
+	}
+	return created, nil
 }
 
 // addonJSON mirrors gmad's addon.json.
@@ -492,17 +583,22 @@ type VerifyResult struct {
 
 // Verify checks the CRC32 of every file in the GMA.
 func Verify(p string, progress func(done, total int)) (*VerifyResult, error) {
-	addon, cleanup, err := open(p)
-	defer cleanup()
+	addon, err := open(p)
 	if err != nil {
 		return nil, err
 	}
+	defer addon.close()
 
 	res := &VerifyResult{OK: make([]bool, len(addon.Files))}
 	for i := range addon.Files {
-		ok, err := addon.Files[i].IsValid()
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", addon.Files[i].Path, err)
+		f := &addon.Files[i]
+		ok := true
+		if f.Checksum != 0 {
+			hash := crc32.NewIEEE()
+			if _, err := io.CopyN(hash, io.NewSectionReader(addon.file, f.DataPosition, f.Size), f.Size); err != nil {
+				return nil, fmt.Errorf("%s: %w", f.Path, err)
+			}
+			ok = hash.Sum32() == f.Checksum
 		}
 		res.OK[i] = ok
 		if !ok {

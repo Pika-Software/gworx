@@ -144,9 +144,14 @@ func (s *Service) Build(p *gmaops.Project, out string, r Reporter) (*gmaops.Scan
 
 // Extract unpacks a GMA, logging warnings.
 func (s *Service) Extract(gmaPath, dest string, verify bool, r Reporter) (int, error) {
+	return extract(gmaPath, dest, verify, r, nil)
+}
+
+func extract(gmaPath, dest string, verify bool, r Reporter, created func(string)) (int, error) {
 	r.log(fmt.Sprintf("Extracting %s to %s", gmaPath, dest))
 	return gmaops.Extract(gmaPath, dest, gmaops.ExtractOptions{
 		VerifyCRC: verify,
+		Created:   created,
 		Progress:  func(done, total int) { r.progress(float64(done) / float64(total)) },
 		Warn:      r.log,
 	})
@@ -181,7 +186,10 @@ func (s *Service) Download(ctx context.Context, id uint64, opt DownloadOptions, 
 	r.log("Got " + src)
 
 	r.progress(-1)
-	gmaPath := filepath.Join(s.Cfg.Downloads(), strconv.FormatUint(id, 10)+".gma")
+	gmaPath, err := filepath.Abs(filepath.Join(s.Cfg.Downloads(), strconv.FormatUint(id, 10)+".gma"))
+	if err != nil {
+		return store.Download{}, err
+	}
 	inf, err := gmaops.Normalize(src, gmaPath)
 	if err != nil {
 		return store.Download{}, fmt.Errorf("reading downloaded addon: %w", err)
@@ -211,7 +219,11 @@ func (s *Service) Download(ctx context.Context, id uint64, opt DownloadOptions, 
 		if dest == "" {
 			dest = s.ExtractDest(id, title)
 		}
-		n, err := s.Extract(gmaPath, dest, true, r)
+		dest, err = filepath.Abs(dest)
+		if err != nil {
+			return rec, err
+		}
+		n, err := s.extractDownload(gmaPath, dest, &rec, r)
 		if err != nil {
 			return rec, err
 		}
@@ -219,7 +231,9 @@ func (s *Service) Download(ctx context.Context, id uint64, opt DownloadOptions, 
 		rec.ExtractedPath = dest
 	}
 
-	return rec, s.Store.AddDownload(rec)
+	err = s.Store.AddDownload(rec)
+	rec.ExtractedFiles = nil
+	return rec, err
 }
 
 // UploadOptions describe an upload. When Build is set, Project is built into
@@ -282,7 +296,7 @@ func (s *Service) Upload(ctx context.Context, opt UploadOptions, r Reporter) (ui
 		req.Visibility = workshop.VisibilityPrivate // what the backends create new items as
 	}
 
-	return id, s.Store.UpsertPublished(store.Published{
+	return id, s.Store.RecordUpload(store.Published{
 		ID:          id,
 		Title:       req.Title,
 		Description: req.Description,
@@ -319,9 +333,6 @@ func (s *Service) RefreshPublished(ctx context.Context, r Reporter) ([]workshop.
 
 	for _, it := range items {
 		rec := store.Published{ID: it.ID, Title: it.Title, Description: it.Description, Visibility: it.Visibility}
-		if old, ok := s.Store.GetPublished(it.ID); ok && old.Visibility >= 0 {
-			rec.Visibility = old.Visibility
-		}
 		if it.Updated > 0 {
 			rec.UpdatedAt = time.Unix(it.Updated, 0)
 		}
@@ -335,13 +346,19 @@ func (s *Service) RefreshPublished(ctx context.Context, r Reporter) ([]workshop.
 
 // AddPublished records an existing item by ID, filling details from the Web API when possible.
 func (s *Service) AddPublished(ctx context.Context, id uint64) (store.Published, error) {
-	rec := store.Published{ID: id, Title: fmt.Sprintf("Item %d", id), Visibility: workshop.VisibilityPublic}
+	rec := store.Published{ID: id, Visibility: workshop.VisibilityKeep}
 	if items, err := workshop.GetDetails(ctx, id); err == nil {
 		it := items[0]
 		rec.Title, rec.Description, rec.Visibility = it.Title, it.Description, it.Visibility
 		if it.Updated > 0 {
 			rec.UpdatedAt = time.Unix(it.Updated, 0)
 		}
+	}
+	if rec.Title == "" {
+		if existing, ok := s.Store.GetPublished(id); ok {
+			return existing, nil
+		}
+		rec.Title = fmt.Sprintf("Item %d", id)
 	}
 	return rec, s.Store.UpsertPublished(rec)
 }

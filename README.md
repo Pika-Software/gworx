@@ -471,10 +471,19 @@ Global settings live in **Settings → Dedicated servers**:
   `steam-run` on NixOS, because Valve's server binaries can't find their
   libraries there otherwise.
 
-Two servers can't run on the same port at once. When you quit GWorX while
-servers are running, it asks first and then stops them. On Windows,
+Two servers can't run on the same port at once. Servers keep running when
+you close GWorX. Stop them in the Dedicated Server tab or through MCP.
+On Windows,
 `srcds.exe` writes most of its output to its own console window, so the
 GWorX console shows less there.
+
+### Removing downloads
+
+Removing a history entry keeps its files unless you opt into file deletion.
+GWorX records absolute paths and deletes only the downloaded GMA and files it
+created during extraction. Existing files and directories are kept. For older
+entries without a file list, remove extracted files manually. If an old entry
+uses relative paths, remove it from history without deleting files.
 
 ### Files
 

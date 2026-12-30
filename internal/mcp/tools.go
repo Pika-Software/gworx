@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -86,7 +85,7 @@ type configOut struct {
 }
 
 func (h *host) configGet(context.Context, *sdk.CallToolRequest, emptyIn) (configOut, error) {
-	m, err := configMap(h.cfg, true)
+	m, err := core.ConfigMap(h.cfg, true)
 	if err != nil {
 		return configOut{}, err
 	}
@@ -102,7 +101,7 @@ func (h *host) configSet(_ context.Context, _ *sdk.CallToolRequest, in configSet
 	if in.Key == "" {
 		return configOut{}, errors.New("key is required")
 	}
-	if err := setConfigKey(h.cfg, in.Key, in.Value); err != nil {
+	if err := core.SetConfigKey(h.cfg, in.Key, in.Value); err != nil {
 		return configOut{}, err
 	}
 	return h.configGet(context.Background(), nil, emptyIn{})
@@ -266,20 +265,7 @@ func (h *host) workshopHistoryRemove(_ context.Context, _ *sdk.CallToolRequest, 
 	if in.DeleteFiles && !in.Confirm {
 		return historyOut{}, errors.New("delete_files requires confirm=true")
 	}
-	if in.DeleteFiles {
-		for _, d := range h.svc.Store.Downloads() {
-			if d.ID != id {
-				continue
-			}
-			if d.GMAPath != "" {
-				_ = os.Remove(d.GMAPath)
-			}
-			if d.ExtractedPath != "" {
-				_ = os.RemoveAll(d.ExtractedPath)
-			}
-		}
-	}
-	if err := h.svc.Store.RemoveDownload(id); err != nil {
+	if err := h.svc.RemoveDownload(id, in.DeleteFiles); err != nil {
 		return historyOut{}, err
 	}
 	return h.workshopHistory(context.Background(), nil, emptyIn{})
@@ -378,42 +364,14 @@ func (h *host) workshopUpload(ctx context.Context, req *sdk.CallToolRequest, in 
 		}
 	}
 	if in.Visibility != "" {
-		if reqUp.Visibility, err = parseVisibility(in.Visibility); err != nil {
+		if reqUp.Visibility, err = core.ParseVisibility(in.Visibility); err != nil {
 			return uploadOut{}, err
 		}
 	}
 
-	rec, known := h.svc.Store.GetPublished(reqUp.ID)
-	if reqUp.ID != 0 && known && reqUp.PreviewPath == "" {
-		reqUp.PreviewPath = rec.PreviewPath
-	}
-
-	opt := core.UploadOptions{Request: reqUp}
-	switch {
-	case path != "":
-		st, err := os.Stat(path)
-		if err != nil {
-			return uploadOut{}, err
-		}
-		if st.IsDir() {
-			in.Folder = path
-			p, err := h.project(in.projectInput)
-			if err != nil {
-				return uploadOut{}, err
-			}
-			opt.Project, opt.Build = p, true
-			opt.Request.GMAPath = h.svc.BuildOutput(p)
-		} else {
-			opt.Request.GMAPath = path
-		}
-	case reqUp.ID != 0 && known && rec.Project != nil:
-		p := *rec.Project
-		opt.Project, opt.Build = &p, true
-		opt.Request.GMAPath = h.svc.BuildOutput(&p)
-	case reqUp.ID != 0 && known && rec.GMAPath != "":
-		opt.Request.GMAPath = rec.GMAPath
-	default:
-		return uploadOut{}, errors.New("give a GMA file or an addon folder")
+	opt, err := h.svc.PrepareUpload(reqUp, path, in.projectInput.options())
+	if err != nil {
+		return uploadOut{}, err
 	}
 
 	buf, reporter := h.reporter(ctx, req)
@@ -580,7 +538,7 @@ type scanOut struct {
 }
 
 func (h *host) gmaScan(_ context.Context, _ *sdk.CallToolRequest, in projectInput) (scanOut, error) {
-	p, err := h.project(in)
+	p, err := h.svc.Project(in.options())
 	if err != nil {
 		return scanOut{}, err
 	}
@@ -604,7 +562,7 @@ type buildOut struct {
 }
 
 func (h *host) gmaBuild(ctx context.Context, req *sdk.CallToolRequest, in buildIn) (buildOut, error) {
-	p, err := h.project(in.projectInput)
+	p, err := h.svc.Project(in.projectInput.options())
 	if err != nil {
 		return buildOut{}, err
 	}
@@ -673,7 +631,7 @@ func (h *host) addonJSONRead(_ context.Context, _ *sdk.CallToolRequest, in folde
 }
 
 func (h *host) addonJSONWrite(_ context.Context, _ *sdk.CallToolRequest, in projectInput) (*gmaops.Project, error) {
-	p, err := h.project(in)
+	p, err := h.svc.Project(in.options())
 	if err != nil {
 		return nil, err
 	}

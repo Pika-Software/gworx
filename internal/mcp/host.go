@@ -2,20 +2,15 @@ package mcp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 	"sync"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Pika-Software/gworx/internal/config"
 	"github.com/Pika-Software/gworx/internal/core"
-	"github.com/Pika-Software/gworx/internal/gmaops"
 	"github.com/Pika-Software/gworx/internal/serverd"
 	"github.com/Pika-Software/gworx/internal/store"
 	"github.com/Pika-Software/gworx/internal/workshop"
@@ -114,32 +109,6 @@ func parseIDs(ids []string) ([]uint64, error) {
 	return out, nil
 }
 
-func splitList(s string) []string {
-	var out []string
-	for _, f := range strings.Split(s, ",") {
-		if f = strings.TrimSpace(f); f != "" {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-func parseVisibility(s string) (int, error) {
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "", "keep":
-		return workshop.VisibilityKeep, nil
-	case "public", "0":
-		return workshop.VisibilityPublic, nil
-	case "friends", "friendsonly", "friends-only", "1":
-		return workshop.VisibilityFriendsOnly, nil
-	case "private", "2":
-		return workshop.VisibilityPrivate, nil
-	case "unlisted", "3":
-		return workshop.VisibilityUnlisted, nil
-	}
-	return 0, fmt.Errorf("unknown visibility %q (public, friends, private, unlisted)", s)
-}
-
 type projectInput struct {
 	Folder      string `json:"folder,omitempty" jsonschema:"addon folder"`
 	Title       string `json:"title,omitempty" jsonschema:"addon title; default addon.json or folder name"`
@@ -153,144 +122,15 @@ type projectInput struct {
 	Output      string `json:"output,omitempty" jsonschema:"output .gma path"`
 }
 
-func (h *host) project(in projectInput) (*gmaops.Project, error) {
-	if strings.TrimSpace(in.Folder) == "" {
-		return nil, errors.New("folder is required")
+func (in projectInput) options() core.ProjectOptions {
+	return core.ProjectOptions{
+		Folder: in.Folder, Title: in.Title, Description: in.Description,
+		Author: in.Author, Type: in.Type, Tags: in.Tags,
+		Require: in.Require, Ignore: in.Ignore, Version: in.Version,
+		Output: in.Output,
 	}
-	abs, err := filepath.Abs(in.Folder)
-	if err != nil {
-		return nil, err
-	}
-	p, err := gmaops.LoadAddonJSON(abs)
-	if errors.Is(err, os.ErrNotExist) {
-		p = &gmaops.Project{SourceDir: abs}
-	} else if err != nil {
-		return nil, fmt.Errorf("addon.json: %w", err)
-	}
-	p.SourceDir = abs
-
-	ignore := append([]string{}, h.cfg.DefaultIgnore...)
-	for _, i := range append(p.Ignore, splitList(in.Ignore)...) {
-		if !contains(ignore, i) {
-			ignore = append(ignore, i)
-		}
-	}
-	p.Ignore = ignore
-
-	if in.Title != "" {
-		p.Title = in.Title
-	}
-	if in.Description != "" {
-		p.Description = in.Description
-	}
-	if in.Author != "" {
-		p.Author = in.Author
-	}
-	if p.Author == "" {
-		p.Author = h.svc.DefaultAuthor()
-	}
-	if in.Version > 0 {
-		p.Version = int32(in.Version)
-	}
-	if p.Version < 1 {
-		p.Version = 1
-	}
-	if in.Type != "" {
-		p.Category = strings.ToLower(in.Type)
-	}
-	if in.Tags != "" {
-		p.Tags = nil
-		for _, t := range splitList(in.Tags) {
-			p.Tags = append(p.Tags, strings.ToLower(t))
-		}
-	}
-	if in.Require != "" {
-		p.RequiredContent = nil
-		for _, r := range splitList(in.Require) {
-			id, err := parseID(r)
-			if err != nil {
-				return nil, err
-			}
-			p.RequiredContent = append(p.RequiredContent, strconv.FormatUint(id, 10))
-		}
-	}
-	if p.Title == "" {
-		p.Title = filepath.Base(abs)
-	}
-	if in.Output != "" {
-		p.Output = in.Output
-	}
-	return p, p.Validate()
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 func (h *host) servers() (*serverd.Client, error) {
 	return serverd.ConnectOrStart()
-}
-
-var secretKeys = map[string]bool{"web_api_key": true, "steam_account_token": true}
-
-func configMap(cfg *config.Config, mask bool) (map[string]any, error) {
-	raw, err := json.Marshal(cfg)
-	if err != nil {
-		return nil, err
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, err
-	}
-	if mask {
-		for k := range secretKeys {
-			if s, _ := m[k].(string); s != "" {
-				m[k] = "********"
-			}
-		}
-	}
-	return m, nil
-}
-
-func setConfigKey(cfg *config.Config, key, value string) error {
-	m, err := configMap(cfg, false)
-	if err != nil {
-		return err
-	}
-	old, ok := m[key]
-	if !ok {
-		return fmt.Errorf("unknown key %q", key)
-	}
-	switch old.(type) {
-	case bool:
-		b, err := strconv.ParseBool(value)
-		if err != nil {
-			return fmt.Errorf("%s expects true or false", key)
-		}
-		m[key] = b
-	case []any, nil:
-		if _, isList := old.([]any); isList || key == "default_ignore" {
-			m[key] = splitList(value)
-		} else {
-			m[key] = value
-		}
-	default:
-		m[key] = value
-	}
-	if key == "backend" && value != string(config.BackendSteamCMD) && value != string(config.BackendSteamworks) {
-		return fmt.Errorf("backend must be %s or %s", config.BackendSteamCMD, config.BackendSteamworks)
-	}
-	raw, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	if err := json.Unmarshal(raw, cfg); err != nil {
-		return err
-	}
-	return cfg.Save()
 }

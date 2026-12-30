@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 )
 
-// CopyFile copies src to dst through a temporary "<dst>.part" file, so dst
+// CopyFile copies src to dst through a unique temporary file, so dst
 // is either complete or untouched. Copying a file onto itself is a no-op.
 func CopyFile(src, dst string) error {
 	if filepath.Clean(src) == filepath.Clean(dst) {
@@ -20,19 +20,18 @@ func CopyFile(src, dst string) error {
 	}
 	defer in.Close()
 
-	tmp := dst + ".part"
-	out, err := os.Create(tmp)
+	out, err := os.CreateTemp(filepath.Dir(dst), ".gworx-copy-*")
 	if err != nil {
 		return err
 	}
 
+	tmp := out.Name()
+	defer os.Remove(tmp)
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
-		os.Remove(tmp)
 		return err
 	}
 	if err := out.Close(); err != nil {
-		os.Remove(tmp)
 		return err
 	}
 

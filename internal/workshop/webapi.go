@@ -3,6 +3,7 @@ package workshop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -164,6 +165,7 @@ func GetUserFiles(ctx context.Context, key, steamID64 string) ([]Item, error) {
 func apiCall(ctx context.Context, method, endpoint string, values url.Values, out any) error {
 	var req *http.Request
 	var err error
+	hasKey := values.Has("key")
 
 	if method == http.MethodGet {
 		req, err = http.NewRequestWithContext(ctx, method, endpoint+"?"+values.Encode(), nil)
@@ -174,22 +176,41 @@ func apiCall(ctx context.Context, method, endpoint string, values url.Values, ou
 		}
 	}
 	if err != nil {
+		if hasKey {
+			return errors.New("steam web api: could not build request")
+		}
 		return err
 	}
 	req.Header.Set("User-Agent", "gworx")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		if hasKey {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errors.New("steam web api: request failed")
+		}
 		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		if hasKey {
+			return fmt.Errorf("steam web api: HTTP %d", resp.StatusCode)
+		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("steam web api: %s: %s", resp.Status, body)
 	}
 
-	return json.NewDecoder(resp.Body).Decode(out)
+	err = json.NewDecoder(resp.Body).Decode(out)
+	if err != nil && hasKey {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("steam web api: could not decode response")
+	}
+	return err
 }
 
 // FetchBytes downloads a small resource (e.g. a preview image).

@@ -16,19 +16,15 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  # test:
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - uses: actions/checkout@v5
-  #     - uses: actions/setup-go@v6
-  #       with:
-  #         go-version-file: go.mod
-  #     - name: Install GUI dependencies
-  #       run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1-mesa-dev libegl1-mesa-dev libwayland-dev libxkbcommon-dev libx11-dev pkg-config
-  #     - name: Check formatting
-  #       run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-  #     - run: go vet ./...
-  #     - run: go run ./tests/run.go
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go vet -tags ci ./...
+      - run: go run ./tests/run.go -tags ci -race ./...
 
   cli:
     name: cli (${{ matrix.goos }}/${{ matrix.goarch }})
@@ -234,7 +230,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [gui, nix, flatpak]
+    needs: [test, cli, gui, nix, flatpak]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -222,9 +222,9 @@ func (h *historyPage) fetchDescription(id uint64) {
 			if err != nil || len(items) == 0 || items[0].Description == "" {
 				return
 			}
-			desc := items[0].Description
-			cur.Description = desc
-			_ = h.a.store.AddDownload(cur) // OnChange reloads history and shows the description
+			if err := h.a.store.UpdateDescription(id, items[0].Description); err != nil {
+				h.a.showError(err)
+			}
 		})
 	}()
 }
@@ -237,15 +237,7 @@ func (h *historyPage) remove(it store.Download) {
 			if !ok {
 				return
 			}
-			if delFiles.Checked {
-				if it.GMAPath != "" {
-					os.Remove(it.GMAPath)
-				}
-				if it.ExtractedPath != "" {
-					os.RemoveAll(it.ExtractedPath)
-				}
-			}
-			if err := h.a.store.RemoveDownload(it.ID); err != nil {
+			if err := h.a.svc.RemoveDownload(it.ID, delFiles.Checked); err != nil {
 				h.a.showError(err)
 			}
 		}, h.a.win)
