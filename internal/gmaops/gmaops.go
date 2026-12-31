@@ -310,6 +310,12 @@ func (a *archive) read() error {
 	return nil
 }
 
+// entryReader limits reads to the validated range of one archive entry.
+func (a *archive) entryReader(index int) *io.SectionReader {
+	f := &a.Files[index]
+	return io.NewSectionReader(a.file, f.DataPosition, f.Size)
+}
+
 func (a *archive) close() {
 	a.file.Close()
 	if a.Legacy {
@@ -381,7 +387,7 @@ func ReadFile(gmaPath, internal string, max int) (*FileContent, error) {
 		}
 		limit := min(int64(max), f.Size)
 		data := make([]byte, int(limit))
-		if _, err := io.ReadFull(io.NewSectionReader(addon.file, f.DataPosition, limit), data); err != nil {
+		if _, err := io.ReadFull(addon.entryReader(i), data); err != nil {
 			return nil, fmt.Errorf("%s: %w", f.Path, err)
 		}
 		out := &FileContent{Path: f.Path, Size: f.Size, Truncated: limit < f.Size}
@@ -422,6 +428,8 @@ type ExtractOptions struct {
 	Warn func(string)
 	// Created receives the destination-relative path of each newly written file.
 	Created func(relative string)
+	// Written tracks the staged file identity across its rename into place.
+	Written func(relative, identity string, created bool)
 }
 
 // Extract unpacks every file of the GMA into dest and returns the number of files written.
@@ -459,12 +467,12 @@ func Extract(p, dest string, opt ExtractOptions) (int, error) {
 			continue
 		}
 
-		var data io.Reader = io.NewSectionReader(addon.file, f.DataPosition, f.Size)
+		var data io.Reader = addon.entryReader(i)
 		checksum := crc32.NewIEEE()
 		if opt.VerifyCRC && f.Checksum != 0 {
 			data = io.TeeReader(data, checksum)
 		}
-		created, err := extractFile(root, local, data, f.Size)
+		created, err := extractFile(root, local, data, f.Size, opt.Written)
 		if err != nil {
 			return written, fmt.Errorf("%s: %w", f.Path, err)
 		}
@@ -484,7 +492,7 @@ func Extract(p, dest string, opt ExtractOptions) (int, error) {
 	return written, nil
 }
 
-func extractFile(root *os.Root, local string, data io.Reader, size int64) (bool, error) {
+func extractFile(root *os.Root, local string, data io.Reader, size int64, written func(string, string, bool)) (bool, error) {
 	dir := filepath.Dir(local)
 	if err := root.MkdirAll(dir, 0o755); err != nil {
 		return false, err
@@ -499,6 +507,13 @@ func extractFile(root *os.Root, local string, data io.Reader, size int64) (bool,
 	if err := errors.Join(copyErr, out.Close()); err != nil {
 		return false, err
 	}
+	var id string
+	if written != nil {
+		id, err = fsutil.Identity(root, tmp)
+		if err != nil {
+			return false, err
+		}
+	}
 	_, err = root.Lstat(local)
 	created := errors.Is(err, os.ErrNotExist)
 	if err != nil && !created {
@@ -506,6 +521,9 @@ func extractFile(root *os.Root, local string, data io.Reader, size int64) (bool,
 	}
 	if err := root.Rename(tmp, local); err != nil {
 		return false, err
+	}
+	if written != nil {
+		written(local, id, created)
 	}
 	return created, nil
 }
@@ -595,7 +613,7 @@ func Verify(p string, progress func(done, total int)) (*VerifyResult, error) {
 		ok := true
 		if f.Checksum != 0 {
 			hash := crc32.NewIEEE()
-			if _, err := io.CopyN(hash, io.NewSectionReader(addon.file, f.DataPosition, f.Size), f.Size); err != nil {
+			if _, err := io.CopyN(hash, addon.entryReader(i), f.Size); err != nil {
 				return nil, fmt.Errorf("%s: %w", f.Path, err)
 			}
 			ok = hash.Sum32() == f.Checksum

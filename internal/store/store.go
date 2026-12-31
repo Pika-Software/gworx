@@ -4,6 +4,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,15 +18,18 @@ import (
 
 // Download is a Workshop addon downloaded through GWorX.
 type Download struct {
-	ID             uint64    `json:"id"`
-	Title          string    `json:"title"`
-	Author         string    `json:"author,omitempty"`
-	Description    string    `json:"description,omitempty"`
-	GMAPath        string    `json:"gma_path"`
-	ExtractedFiles []string  `json:"extracted_files,omitempty"`
-	ExtractedPath  string    `json:"extracted_path,omitempty"`
-	Size           int64     `json:"size"`
-	DownloadedAt   time.Time `json:"downloaded_at"`
+	ID             uint64            `json:"id"`
+	Title          string            `json:"title"`
+	Author         string            `json:"author,omitempty"`
+	Description    string            `json:"description,omitempty"`
+	GMAPath        string            `json:"gma_path"`
+	GMAID          string            `json:"gma_id,omitempty"`
+	RootID         string            `json:"root_id,omitempty"`
+	FileIDs        map[string]string `json:"file_ids,omitempty"`
+	ExtractedFiles []string          `json:"extracted_files,omitempty"`
+	ExtractedPath  string            `json:"extracted_path,omitempty"`
+	Size           int64             `json:"size"`
+	DownloadedAt   time.Time         `json:"downloaded_at"`
 }
 
 // Published is a Workshop addon created by the user.
@@ -87,17 +91,17 @@ func (s *Store) reload(recoverDamage bool) error {
 	return err
 }
 
+// LockDownloads guards filesystem changes that precede a library transaction.
+// Acquire it before calling Store methods, never inside a transaction.
+func (s *Store) LockDownloads() (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0755); err != nil {
+		return nil, err
+	}
+	return fsutil.Lock(s.path + ".downloads")
+}
+
 func (s *Store) lockFile() (*os.File, error) {
-	// Keep the lock file in place so every process locks the same file.
-	file, err := os.OpenFile(s.path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := lockLibrary(file); err != nil {
-		file.Close()
-		return nil, err
-	}
-	return file, nil
+	return fsutil.Lock(s.path)
 }
 
 func (s *Store) readData(recoverDamage bool) (data, error) {
@@ -120,28 +124,14 @@ func (s *Store) readData(recoverDamage bool) (data, error) {
 }
 
 func (s *Store) save(d data) error {
-	raw, err := json.MarshalIndent(d, "", "\t")
-	if err != nil {
-		return err
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), "library.json-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-
-	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), s.path)
+	return fsutil.SaveJSON(s.path, d)
 }
 
 func (s *Store) modify(fn func(d *data)) error {
+	return s.modifyChecked(func(d *data) error { fn(d); return nil })
+}
+
+func (s *Store) modifyChecked(fn func(d *data) error) error {
 	if err := s.writeTransaction(fn); err != nil {
 		return err
 	}
@@ -151,7 +141,7 @@ func (s *Store) modify(fn func(d *data)) error {
 	return nil
 }
 
-func (s *Store) writeTransaction(fn func(d *data)) error {
+func (s *Store) writeTransaction(fn func(d *data) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -168,7 +158,9 @@ func (s *Store) writeTransaction(fn func(d *data)) error {
 	if err != nil {
 		return err
 	}
-	fn(&d)
+	if err := fn(&d); err != nil {
+		return err
+	}
 	if err := s.save(d); err != nil {
 		return err
 	}
@@ -184,6 +176,9 @@ func (s *Store) Downloads() []Download {
 	out := slices.Clone(s.d.Downloads)
 	for i := range out {
 		out[i].ExtractedFiles = nil
+		out[i].FileIDs = nil
+		out[i].RootID = ""
+		out[i].GMAID = ""
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].DownloadedAt.After(out[j].DownloadedAt) })
 	return out
@@ -197,6 +192,7 @@ func (s *Store) GetDownload(id uint64) (Download, bool) {
 	for _, rec := range s.d.Downloads {
 		if rec.ID == id {
 			rec.ExtractedFiles = slices.Clone(rec.ExtractedFiles)
+			rec.FileIDs = maps.Clone(rec.FileIDs)
 			return rec, true
 		}
 	}
@@ -206,6 +202,7 @@ func (s *Store) GetDownload(id uint64) (Download, bool) {
 // AddDownload inserts or replaces the history entry for the given item.
 func (s *Store) AddDownload(rec Download) error {
 	rec.ExtractedFiles = slices.Clone(rec.ExtractedFiles)
+	rec.FileIDs = maps.Clone(rec.FileIDs)
 	return s.modify(func(d *data) {
 		d.Downloads = slices.DeleteFunc(d.Downloads, func(x Download) bool { return x.ID == rec.ID })
 		d.Downloads = append(d.Downloads, rec)
@@ -226,8 +223,35 @@ func (s *Store) UpdateDescription(id uint64, description string) error {
 }
 
 func (s *Store) RemoveDownload(id uint64) error {
-	return s.modify(func(d *data) {
-		d.Downloads = slices.DeleteFunc(d.Downloads, func(x Download) bool { return x.ID == id })
+	selected, ok := s.GetDownload(id)
+	if !ok {
+		return nil
+	}
+	return s.RemoveDownloadWith(selected, nil)
+}
+
+// RemoveDownloadWith checks the selected record against disk before touching
+// files. The callback runs under both locks and must not call Store methods.
+func (s *Store) RemoveDownloadWith(selected Download, cleanup func(Download) error) error {
+	return s.modifyChecked(func(d *data) error {
+		for i, rec := range d.Downloads {
+			if rec.ID != selected.ID {
+				continue
+			}
+			if !rec.DownloadedAt.Equal(selected.DownloadedAt) || rec.GMAPath != selected.GMAPath ||
+				rec.ExtractedPath != selected.ExtractedPath || rec.GMAID != selected.GMAID ||
+				rec.RootID != selected.RootID || !maps.Equal(rec.FileIDs, selected.FileIDs) {
+				return errors.New("download changed, refresh history before removing it")
+			}
+			if cleanup != nil {
+				if err := cleanup(rec); err != nil {
+					return err
+				}
+			}
+			d.Downloads = slices.Delete(d.Downloads, i, i+1)
+			break
+		}
+		return nil
 	})
 }
 

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Pika-Software/gworx/internal/config"
+	"github.com/Pika-Software/gworx/internal/fsutil"
 	"github.com/Pika-Software/gworx/internal/gmaops"
 	"github.com/Pika-Software/gworx/internal/store"
 	"github.com/Pika-Software/gworx/internal/workshop"
@@ -126,5 +127,120 @@ func TestReuseFinishedGMA(t *testing.T) {
 	opt, err := s.PrepareUpload(workshop.UploadRequest{ID: 1}, "", ProjectOptions{})
 	if err != nil || opt.Build || opt.Request.GMAPath != "new.gma" {
 		t.Fatalf("got %+v, %v", opt, err)
+	}
+}
+
+func extractTestItem(t *testing.T, s *Service, dest string, id uint64, content string) store.Download {
+	t.Helper()
+	src := t.TempDir()
+	if err := os.Mkdir(filepath.Join(src, "lua"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "lua", "shared.lua"), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gma := filepath.Join(t.TempDir(), "test.gma")
+	if _, err := gmaops.Build(&gmaops.Project{SourceDir: src, Title: "Test", Category: "tool", Tags: []string{"fun"}, Version: 1}, gma, nil); err != nil {
+		t.Fatal(err)
+	}
+	rec := store.Download{ID: id, GMAPath: gma, ExtractedPath: dest}
+	root, err := os.OpenRoot(filepath.Dir(gma))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.GMAID, err = fsutil.Identity(root, filepath.Base(gma))
+	root.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.extractDownload(gma, dest, &rec, Reporter{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.AddDownload(rec); err != nil {
+		t.Fatal(err)
+	}
+	return rec
+}
+
+func TestSharedExtractionRemoval(t *testing.T) {
+	s := testService(t)
+	dest := t.TempDir()
+	extractTestItem(t, s, dest, 1, "first")
+	extractTestItem(t, s, dest, 2, "second")
+	if err := s.RemoveDownload(1, true); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dest, "lua", "shared.lua")); err != nil || string(data) != "second" {
+		t.Fatalf("replacement lost: %q, %v", data, err)
+	}
+}
+
+func TestReplacedDestination(t *testing.T) {
+	s := testService(t)
+	dest := filepath.Join(t.TempDir(), "dest")
+	extractTestItem(t, s, dest, 1, "first")
+	moved := dest + "-moved"
+	if err := os.Rename(dest, moved); err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	if err := os.Symlink(target, dest); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Rename(filepath.Join(moved, "lua"), filepath.Join(target, "lua")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveDownload(1, true); err == nil {
+		t.Fatal("followed replaced directory")
+	}
+	if _, err := os.Stat(filepath.Join(target, "lua", "shared.lua")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStaleRemoval(t *testing.T) {
+	s := testService(t)
+	old := extractTestItem(t, s, t.TempDir(), 1, "first")
+	other, err := store.Open(s.Cfg.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := store.Download{ID: 1, GMAPath: filepath.Join(t.TempDir(), "new.gma")}
+	if err := other.AddDownload(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveDownload(1, true); err == nil {
+		t.Fatal("accepted stale selection")
+	}
+	if _, err := os.Stat(old.GMAPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := other.GetDownload(1); !ok || got.GMAPath != fresh.GMAPath {
+		t.Fatal("new download lost")
+	}
+}
+
+func TestRemovalKeepsEditedFilesAndReplacedGMA(t *testing.T) {
+	s := testService(t)
+	rec := extractTestItem(t, s, t.TempDir(), 1, "first")
+	edited := filepath.Join(rec.ExtractedPath, "lua", "shared.lua")
+	if err := os.Rename(rec.GMAPath, rec.GMAPath+".old"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{edited, rec.GMAPath} {
+		if err := os.WriteFile(name, []byte("new contents"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RemoveDownload(1, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{edited, rec.GMAPath} {
+		if data, err := os.ReadFile(name); err != nil || string(data) != "new contents" {
+			t.Errorf("%s lost: %v", name, err)
+		}
 	}
 }

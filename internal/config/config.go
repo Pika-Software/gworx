@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -44,8 +45,9 @@ var DefaultIgnore = []string{
 type Config struct {
 	Settings
 
-	mu   sync.Mutex
-	path string
+	mu       sync.Mutex
+	path     string
+	baseline map[string]json.RawMessage
 }
 
 // Settings are the values stored in config.json.
@@ -114,20 +116,38 @@ func Load() (*Config, error) {
 	cfg := defaults()
 	cfg.path = filepath.Join(Dir(), "config.json")
 
-	data, err := os.ReadFile(cfg.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return cfg, cfg.Save()
-	} else if err != nil {
+	if err := os.MkdirAll(filepath.Dir(cfg.path), 0755); err != nil {
 		return cfg, err
 	}
-
-	if err := json.Unmarshal(data, cfg); err != nil {
-		fresh := defaults()
-		fresh.path = cfg.path
-		return fresh, fsutil.SetAsideDamaged(cfg.path, err)
+	lock, err := fsutil.Lock(cfg.path)
+	if err != nil {
+		return cfg, err
 	}
-	cfg.normalize()
-	return cfg, nil
+	defer lock.Close()
+	data, err := os.ReadFile(cfg.path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		err = fsutil.SaveJSON(cfg.path, cfg.Settings)
+	case err != nil:
+		return cfg, err
+	default:
+		if err := json.Unmarshal(data, &cfg.Settings); err != nil {
+			fresh := defaults()
+			fresh.path = cfg.path
+			return fresh, fsutil.SetAsideDamaged(cfg.path, err)
+		}
+		cfg.normalize()
+	}
+	cfg.baseline = settingsFields(cfg.Settings)
+	return cfg, err
+}
+
+// Keep a snapshot independent of mutable slices in the settings form.
+func settingsFields(settings Settings) map[string]json.RawMessage {
+	raw, _ := json.Marshal(settings)
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &fields)
+	return fields
 }
 
 // normalize replaces invalid or missing values with defaults.
@@ -148,24 +168,51 @@ func (c *Config) Save() error {
 		return err
 	}
 
-	data, err := json.MarshalIndent(c, "", "\t")
+	lock, err := fsutil.Lock(c.path)
 	if err != nil {
 		return err
 	}
-
-	tmp := c.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	defer lock.Close()
+	current := settingsFields(c.Settings)
+	merged := current
+	raw, err := os.ReadFile(c.path)
+	if err == nil {
+		merged = make(map[string]json.RawMessage)
+		if err := json.Unmarshal(raw, &merged); err != nil {
+			return err
+		}
+		if merged == nil {
+			return errors.New("invalid null configuration")
+		}
+		for key, value := range current {
+			if !bytes.Equal(value, c.baseline[key]) {
+				merged[key] = value
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-
-	return os.Rename(tmp, c.path)
+	fresh := defaults()
+	raw, err = json.Marshal(merged)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, &fresh.Settings); err != nil {
+		return err
+	}
+	if err := fsutil.SaveJSON(c.path, merged); err != nil {
+		return err
+	}
+	c.Settings = fresh.Settings
+	c.baseline = settingsFields(c.Settings)
+	return nil
 }
 
 // Reload replaces settings with the on-disk config, keeping the same Config pointer.
 func (c *Config) Reload() error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	path := c.path
-	c.mu.Unlock()
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -177,10 +224,8 @@ func (c *Config) Reload() error {
 	}
 	fresh.normalize()
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.Settings = fresh.Settings
-	c.DefaultIgnore = slices.Clone(fresh.DefaultIgnore)
+	c.baseline = settingsFields(c.Settings)
 	return nil
 }
 

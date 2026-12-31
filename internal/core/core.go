@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Pika-Software/gworx/internal/config"
+	"github.com/Pika-Software/gworx/internal/fsutil"
 	"github.com/Pika-Software/gworx/internal/gmaops"
 	"github.com/Pika-Software/gworx/internal/store"
 	"github.com/Pika-Software/gworx/internal/workshop"
@@ -147,11 +148,11 @@ func (s *Service) Extract(gmaPath, dest string, verify bool, r Reporter) (int, e
 	return extract(gmaPath, dest, verify, r, nil)
 }
 
-func extract(gmaPath, dest string, verify bool, r Reporter, created func(string)) (int, error) {
+func extract(gmaPath, dest string, verify bool, r Reporter, written func(string, string, bool)) (int, error) {
 	r.log(fmt.Sprintf("Extracting %s to %s", gmaPath, dest))
 	return gmaops.Extract(gmaPath, dest, gmaops.ExtractOptions{
 		VerifyCRC: verify,
-		Created:   created,
+		Written:   written,
 		Progress:  func(done, total int) { r.progress(float64(done) / float64(total)) },
 		Warn:      r.log,
 	})
@@ -190,6 +191,14 @@ func (s *Service) Download(ctx context.Context, id uint64, opt DownloadOptions, 
 	if err != nil {
 		return store.Download{}, err
 	}
+	lock, err := s.Store.LockDownloads()
+	if err != nil {
+		return store.Download{}, err
+	}
+	defer lock.Close()
+	if err := s.Store.Reload(); err != nil {
+		return store.Download{}, err
+	}
 	inf, err := gmaops.Normalize(src, gmaPath)
 	if err != nil {
 		return store.Download{}, fmt.Errorf("reading downloaded addon: %w", err)
@@ -209,6 +218,15 @@ func (s *Service) Download(ctx context.Context, id uint64, opt DownloadOptions, 
 		Description:  description,
 		GMAPath:      gmaPath,
 		DownloadedAt: time.Now(),
+	}
+	dir, err := os.OpenRoot(filepath.Dir(gmaPath))
+	if err != nil {
+		return rec, err
+	}
+	rec.GMAID, err = fsutil.Identity(dir, filepath.Base(gmaPath))
+	dir.Close()
+	if err != nil {
+		return rec, err
 	}
 	if st, err := os.Stat(gmaPath); err == nil {
 		rec.Size = st.Size()
@@ -232,7 +250,9 @@ func (s *Service) Download(ctx context.Context, id uint64, opt DownloadOptions, 
 	}
 
 	err = s.Store.AddDownload(rec)
-	rec.ExtractedFiles = nil
+	rec.FileIDs = nil
+	rec.RootID = ""
+	rec.GMAID = ""
 	return rec, err
 }
 

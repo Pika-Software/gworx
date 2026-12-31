@@ -15,6 +15,7 @@ import (
 
 	"github.com/Pika-Software/gworx/internal/ansi"
 	"github.com/Pika-Software/gworx/internal/fsutil"
+	"github.com/Pika-Software/gworx/internal/hostenv"
 )
 
 // SteamCMD implements Backend by driving the steamcmd command line tool.
@@ -156,7 +157,7 @@ func (s *SteamCMD) run(ctx context.Context, log Logger, login string, cmds ...st
 	}
 
 	cmd := exec.CommandContext(ctx, prog, progArgs...)
-	cmd.Env = append(os.Environ(), "TERM=dumb")
+	cmd.Env = append(hostenv.Environ(), "TERM=dumb")
 
 	term, wait, err := startInteractive(cmd)
 	if err != nil {
@@ -465,10 +466,14 @@ func (s *SteamCMD) Upload(ctx context.Context, req UploadRequest, log Logger, pr
 		return 0, errors.New(out.errors[len(out.errors)-1])
 	}
 
-	if req.ID != 0 {
-		if !uploadOK.MatchString(strings.Join(out.lines, "\n")) {
-			return 0, fmt.Errorf("steamcmd did not report a successful update of workshop item %d, see the log", req.ID)
+	if !uploadOK.MatchString(strings.Join(out.lines, "\n")) {
+		if req.ID == 0 {
+			return 0, errors.New("steamcmd did not confirm the new Workshop upload, check the Workshop before retrying")
 		}
+
+		return 0, fmt.Errorf("steamcmd did not report a successful update of workshop item %d, see the log", req.ID)
+	}
+	if req.ID != 0 {
 		return req.ID, nil
 	}
 

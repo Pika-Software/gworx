@@ -246,3 +246,50 @@ func TestDeleteFilesRefusesForeignFolder(t *testing.T) {
 		t.Fatalf("server folder still exists: %v", err)
 	}
 }
+
+func TestOverlappingInstallations(t *testing.T) {
+	m, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(t.TempDir(), "parent")
+	if err := os.MkdirAll(filepath.Join(parent, "garrysmod"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(parent, "child")
+	a, err := m.Create(NewInstance("A", parent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Create(NewInstance("B", child)); err == nil {
+		t.Fatal("accepted nested installation")
+	}
+	if _, err := m.Create(NewInstance("B", filepath.Dir(parent))); err == nil {
+		t.Fatal("accepted parent installation")
+	}
+	b, err := m.Create(NewInstance("B", parent+"-other"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Dir = child
+	if err := m.Update(b); err == nil {
+		t.Fatal("accepted overlapping update")
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if os.Symlink(parent, alias) == nil {
+		if _, err := m.Create(NewInstance("C", filepath.Join(alias, "new"))); err == nil {
+			t.Fatal("accepted symlink alias")
+		}
+	}
+	// Simulate overlapping records saved by an older version.
+	m.instances[1] = b
+	if err := m.Delete(a.ID, true); err == nil {
+		t.Fatal("deleted parent containing another server")
+	}
+	if _, err := os.Stat(parent); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Delete(a.ID, false); err != nil {
+		t.Fatal(err)
+	}
+}

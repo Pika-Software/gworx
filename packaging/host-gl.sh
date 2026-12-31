@@ -67,6 +67,10 @@ if [ "$nixos" -eq 0 ]; then
 		ld="${ld:+$ld:}$LD_LIBRARY_PATH"
 	fi
 	if [ -n "$ld" ]; then
+		# internal/hostenv gives this back to host programs (steamcmd, servers):
+		# they crash when the host loader picks up Nix libc.
+		GWORX_HOST_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+		export GWORX_HOST_LD_LIBRARY_PATH
 		LD_LIBRARY_PATH="$ld"
 		export LD_LIBRARY_PATH
 	fi
@@ -115,6 +119,7 @@ fi
 
 if [ "${GWORX_GL_ECHO:-}" = 1 ]; then
 	printf 'LD_LIBRARY_PATH=%s\n' "${LD_LIBRARY_PATH-}"
+	printf 'GWORX_HOST_LD_LIBRARY_PATH=%s\n' "${GWORX_HOST_LD_LIBRARY_PATH-unset}"
 	printf '__EGL_VENDOR_LIBRARY_DIRS=%s\n' "${__EGL_VENDOR_LIBRARY_DIRS-}"
 	printf 'LIBGL_DRIVERS_PATH=%s\n' "${LIBGL_DRIVERS_PATH-}"
 	printf 'GWORX_REAL=%s\n' "${GWORX_REAL-}"

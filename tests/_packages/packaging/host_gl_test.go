@@ -45,6 +45,9 @@ func TestHostGL(t *testing.T) {
 		if env["LD_LIBRARY_PATH"] != wantLD {
 			t.Fatalf("LD_LIBRARY_PATH = %q, want %q", env["LD_LIBRARY_PATH"], wantLD)
 		}
+		if saved := env["GWORX_HOST_LD_LIBRARY_PATH"]; saved != "" {
+			t.Fatalf("saved LD_LIBRARY_PATH = %q, want empty", saved)
+		}
 		if env["__EGL_VENDOR_LIBRARY_DIRS"] != vendor {
 			t.Fatalf("EGL vendors = %q, want %q", env["__EGL_VENDOR_LIBRARY_DIRS"], vendor)
 		}
@@ -102,6 +105,24 @@ func TestHostGL(t *testing.T) {
 		}
 	})
 
+	t.Run("user library path saved", func(t *testing.T) {
+		root := t.TempDir()
+		libDir := filepath.Join(root, "usr", "lib", multi)
+		if err := os.MkdirAll(libDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(libDir, "libEGL.so.1"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		env := runHostGL(t, root, map[string]string{"LD_LIBRARY_PATH": "/opt/user/lib"})
+		if got, want := env["LD_LIBRARY_PATH"], "/nix/libc/lib:"+libDir+":/opt/user/lib"; got != want {
+			t.Fatalf("LD_LIBRARY_PATH = %q, want %q", got, want)
+		}
+		if got := env["GWORX_HOST_LD_LIBRARY_PATH"]; got != "/opt/user/lib" {
+			t.Fatalf("saved LD_LIBRARY_PATH = %q, want /opt/user/lib", got)
+		}
+	})
+
 	t.Run("nixos unchanged", func(t *testing.T) {
 		root := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(root, "etc"), 0o755); err != nil {
@@ -125,6 +146,9 @@ func TestHostGL(t *testing.T) {
 		})
 		if env["LD_LIBRARY_PATH"] != "keepme" {
 			t.Fatalf("LD_LIBRARY_PATH = %q, want keepme", env["LD_LIBRARY_PATH"])
+		}
+		if saved := env["GWORX_HOST_LD_LIBRARY_PATH"]; saved != "unset" {
+			t.Fatalf("saved LD_LIBRARY_PATH = %q, want unset", saved)
 		}
 		if env["__EGL_VENDOR_LIBRARY_DIRS"] != "" || env["LIBGL_DRIVERS_PATH"] != "" {
 			t.Fatalf("NixOS should not set host GL vars: %#v", env)

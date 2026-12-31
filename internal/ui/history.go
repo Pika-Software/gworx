@@ -230,6 +230,11 @@ func (h *historyPage) fetchDescription(id uint64) {
 }
 
 func (h *historyPage) remove(it store.Download) {
+	selected, ok := h.a.store.GetDownload(it.ID)
+	if !ok || !it.DownloadedAt.Equal(selected.DownloadedAt) {
+		h.reload()
+		return
+	}
 	delFiles := widget.NewCheck("Also delete the downloaded GMA and extracted files", nil)
 	dialog.ShowCustomConfirm("Remove from history", "Remove", "Cancel",
 		container.NewVBox(widget.NewLabel(fmt.Sprintf("Remove %q from the history?", it.Title)), delFiles),
@@ -237,7 +242,10 @@ func (h *historyPage) remove(it store.Download) {
 			if !ok {
 				return
 			}
-			if err := h.a.svc.RemoveDownload(it.ID, delFiles.Checked); err != nil {
+			if err := h.a.svc.RemoveSelectedDownload(selected, delFiles.Checked); err != nil {
+				if h.a.store.Reload() == nil {
+					h.reload()
+				}
 				h.a.showError(err)
 			}
 		}, h.a.win)

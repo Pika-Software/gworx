@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Pika-Software/gworx/internal/ansi"
+	"github.com/Pika-Software/gworx/internal/hostenv"
 )
 
 // State of a server instance.
@@ -144,7 +144,7 @@ func (r *Runner) start(inst Instance, token, wrapper string) error {
 
 	cmd := exec.Command(prog, args...)
 	cmd.Dir = inst.Dir
-	cmd.Env = append(os.Environ(), "TERM=dumb")
+	cmd.Env = append(hostenv.Environ(), "TERM=dumb")
 
 	r.Print("> " + inst.CommandLine(token, wrapper))
 

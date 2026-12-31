@@ -471,6 +471,8 @@ Global settings live in **Settings → Dedicated servers**:
   `steam-run` on NixOS, because Valve's server binaries can't find their
   libraries there otherwise.
 
+Choose separate installation folders for each server. GWorX rejects nested
+server folders and checks for overlaps before deleting server files.
 Two servers can't run on the same port at once. Servers keep running when
 you close GWorX. Stop them in the Dedicated Server tab or through MCP.
 On Windows,
@@ -480,10 +482,12 @@ GWorX console shows less there.
 ### Removing downloads
 
 Removing a history entry keeps its files unless you opt into file deletion.
-GWorX records absolute paths and deletes only the downloaded GMA and files it
-created during extraction. Existing files and directories are kept. For older
-entries without a file list, remove extracted files manually. If an old entry
-uses relative paths, remove it from history without deleting files.
+GWorX checks the identity of each newly downloaded GMA and each file it created
+during extraction. It keeps replaced files and files whose size or modification
+time has changed. If the extraction directory has been replaced, GWorX stops
+deletion. For older entries without file identities, remove extracted files
+manually. If an old entry uses relative paths, remove it from history without
+deleting files.
 
 ### Files
 

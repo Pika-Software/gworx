@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Pika-Software/gworx/internal/ansi"
+	"github.com/Pika-Software/gworx/internal/hostenv"
 )
 
 const steamcmdCDN = "https://steamcdn-a.akamaihd.net/client/installer/"
@@ -284,6 +285,7 @@ func bootstrapSteamCMD(ctx context.Context, exe, dir, wrapper string, log Logger
 	}
 	cmd := exec.CommandContext(ctx, prog, args...)
 	cmd.Dir = dir
+	cmd.Env = hostenv.Environ()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

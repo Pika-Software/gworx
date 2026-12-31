@@ -105,7 +105,29 @@ func (m *Manager) Get(id string) (Instance, bool) {
 
 var idRe = regexp.MustCompile(`[^a-z0-9]+`)
 
+// Resolve existing ancestors even when the new install directory is missing.
+func resolveDir(dir string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
+		return resolved, err
+	}
+	parent, err := resolveDir(filepath.Dir(dir))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(dir)), nil
+}
+
+func containsDir(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && filepath.IsLocal(rel)
+}
+
 func (m *Manager) checkUniqueLocked(in Instance) error {
+	dir, err := resolveDir(in.Dir)
+	if err != nil {
+		return err
+	}
 	for _, other := range m.instances {
 		if other.ID == in.ID {
 			continue
@@ -113,8 +135,12 @@ func (m *Manager) checkUniqueLocked(in Instance) error {
 		if strings.EqualFold(strings.TrimSpace(other.Name), strings.TrimSpace(in.Name)) {
 			return fmt.Errorf("a server named %q already exists", in.Name)
 		}
-		if a, b := filepath.Clean(other.Dir), filepath.Clean(in.Dir); a == b {
-			return fmt.Errorf("server %q already uses %s", other.Name, in.Dir)
+		otherDir, err := resolveDir(other.Dir)
+		if err != nil {
+			return err
+		}
+		if containsDir(dir, otherDir) || containsDir(otherDir, dir) || containsDir(in.Dir, other.Dir) || containsDir(other.Dir, in.Dir) {
+			return fmt.Errorf("server %q uses an overlapping folder %s", other.Name, other.Dir)
 		}
 	}
 	return nil
@@ -130,6 +156,7 @@ func (m *Manager) Create(in Instance) (Instance, error) {
 		return in, err
 	}
 	in.Dir = abs
+	in.ID = ""
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -193,6 +220,12 @@ func (m *Manager) Delete(id string, files bool) error {
 	}
 
 	m.mu.Lock()
+	if files {
+		if err := m.checkUniqueLocked(in); err != nil {
+			m.mu.Unlock()
+			return err
+		}
+	}
 	dir := in.Dir
 	m.instances = slices.DeleteFunc(m.instances, func(x Instance) bool { return x.ID == id })
 	delete(m.runners, id)

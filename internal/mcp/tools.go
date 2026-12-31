@@ -703,64 +703,75 @@ func (h *host) serverGet(_ context.Context, _ *sdk.CallToolRequest, in serverIDI
 }
 
 type serverCreateIn struct {
-	Name               string `json:"name,omitempty"`
-	Dir                string `json:"dir,omitempty"`
-	Branch             string `json:"branch,omitempty"`
-	Binary             string `json:"binary,omitempty"`
-	Gamemode           string `json:"gamemode,omitempty"`
-	Map                string `json:"map,omitempty"`
-	MaxPlayers         int    `json:"max_players,omitempty"`
-	Port               int    `json:"port,omitempty"`
-	Tickrate           int    `json:"tickrate,omitempty"`
-	Developer          int    `json:"developer,omitempty"`
-	WorkshopCollection string `json:"workshop_collection,omitempty"`
-	P2P                bool   `json:"p2p,omitempty"`
-	ExtraArgs          string `json:"extra_args,omitempty"`
+	Name               *string `json:"name,omitempty"`
+	Dir                *string `json:"dir,omitempty"`
+	Branch             *string `json:"branch,omitempty"`
+	Binary             *string `json:"binary,omitempty"`
+	Gamemode           *string `json:"gamemode,omitempty"`
+	Map                *string `json:"map,omitempty"`
+	MaxPlayers         *int    `json:"max_players,omitempty"`
+	Port               *int    `json:"port,omitempty"`
+	Tickrate           *int    `json:"tickrate,omitempty"`
+	Developer          *int    `json:"developer,omitempty"`
+	WorkshopCollection *string `json:"workshop_collection,omitempty"`
+	P2P                *bool   `json:"p2p,omitempty"`
+	ExtraArgs          *string `json:"extra_args,omitempty"`
 }
 
-func (in serverCreateIn) instance() server.Instance {
-	inst := server.NewInstance(in.Name, in.Dir)
-	if in.Branch != "" {
-		inst.Branch = in.Branch
+func (in serverCreateIn) apply(inst *server.Instance) {
+	if in.Name != nil {
+		inst.Name = *in.Name
 	}
-	if in.Binary != "" {
-		inst.Binary = in.Binary
+	if in.Dir != nil {
+		inst.Dir = *in.Dir
 	}
-	if in.Gamemode != "" {
-		inst.Gamemode = in.Gamemode
+	if in.Branch != nil {
+		inst.Branch = *in.Branch
 	}
-	if in.Map != "" {
-		inst.Map = in.Map
+	if in.Binary != nil {
+		inst.Binary = *in.Binary
 	}
-	if in.MaxPlayers > 0 {
-		inst.MaxPlayers = in.MaxPlayers
+	if in.Gamemode != nil {
+		inst.Gamemode = *in.Gamemode
 	}
-	if in.Port > 0 {
-		inst.Port = in.Port
+	if in.Map != nil {
+		inst.Map = *in.Map
 	}
-	if in.Tickrate > 0 {
-		inst.Tickrate = in.Tickrate
+	if in.MaxPlayers != nil {
+		inst.MaxPlayers = *in.MaxPlayers
 	}
-	if in.Developer > 0 {
-		inst.Developer = in.Developer
+	if in.Port != nil {
+		inst.Port = *in.Port
 	}
-	inst.WorkshopCollection = in.WorkshopCollection
-	inst.P2P = in.P2P
-	inst.ExtraArgs = in.ExtraArgs
-	return inst
+	if in.Tickrate != nil {
+		inst.Tickrate = *in.Tickrate
+	}
+	if in.Developer != nil {
+		inst.Developer = *in.Developer
+	}
+	if in.WorkshopCollection != nil {
+		inst.WorkshopCollection = *in.WorkshopCollection
+	}
+	if in.P2P != nil {
+		inst.P2P = *in.P2P
+	}
+	if in.ExtraArgs != nil {
+		inst.ExtraArgs = *in.ExtraArgs
+	}
 }
 
 func (h *host) serverCreate(_ context.Context, _ *sdk.CallToolRequest, in serverCreateIn) (serverd.Status, error) {
-	if in.Name == "" {
+	if in.Name == nil || *in.Name == "" {
 		return serverd.Status{}, errors.New("name is required")
 	}
-	inst := in.instance()
+	inst := server.NewInstance(*in.Name, "")
+	in.apply(&inst)
 	c, err := h.servers()
 	if err != nil {
 		return serverd.Status{}, err
 	}
 	var st serverd.Status
-	err = c.CallJSON(serverd.Request{Op: "create", Instance: &inst, Name: in.Name, Dir: in.Dir}, &st)
+	err = c.CallJSON(serverd.Request{Op: "create", Instance: &inst}, &st)
 	return st, err
 }
 
@@ -778,45 +789,7 @@ func (h *host) serverUpdate(_ context.Context, _ *sdk.CallToolRequest, in server
 		return serverd.Status{}, err
 	}
 	inst := cur.Instance
-	if in.Name != "" {
-		inst.Name = in.Name
-	}
-	if in.Dir != "" {
-		inst.Dir = in.Dir
-	}
-	if in.Branch != "" {
-		inst.Branch = in.Branch
-	}
-	if in.Binary != "" {
-		inst.Binary = in.Binary
-	}
-	if in.Gamemode != "" {
-		inst.Gamemode = in.Gamemode
-	}
-	if in.Map != "" {
-		inst.Map = in.Map
-	}
-	if in.MaxPlayers > 0 {
-		inst.MaxPlayers = in.MaxPlayers
-	}
-	if in.Port > 0 {
-		inst.Port = in.Port
-	}
-	if in.Tickrate > 0 {
-		inst.Tickrate = in.Tickrate
-	}
-	if in.Developer > 0 {
-		inst.Developer = in.Developer
-	}
-	if in.WorkshopCollection != "" {
-		inst.WorkshopCollection = in.WorkshopCollection
-	}
-	if in.P2P {
-		inst.P2P = true
-	}
-	if in.ExtraArgs != "" {
-		inst.ExtraArgs = in.ExtraArgs
-	}
+	in.apply(&inst)
 	c, err := h.servers()
 	if err != nil {
 		return serverd.Status{}, err

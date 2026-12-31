@@ -39,3 +39,47 @@ func TestSteamCMDUploadUpdateRequiresSuccess(t *testing.T) {
 		})
 	}
 }
+
+func TestAppUpdateUsesHostLibraryPath(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "steamcmd")
+	script := "#!/bin/sh\n" +
+		"[ -z \"${LD_LIBRARY_PATH-}\" ] || { echo 'ERROR! Nix libraries leaked'; exit 1; }\n" +
+		"echo \"Success! App '4020' fully installed.\"\n"
+	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LD_LIBRARY_PATH", "/nix/store/libc/lib")
+	t.Setenv("GWORX_HOST_LD_LIBRARY_PATH", "")
+
+	s := SteamCMD{Path: exe}
+	if err := s.AppUpdate(t.Context(), t.TempDir(), 4020, "dev", false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSteamCMDCreateRequiresCommitAndID(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "steamcmd")
+	gma := filepath.Join(dir, "item.gma")
+	if err := os.WriteFile(gma, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := SteamCMD{Path: exe, User: "test", InstallDir: dir}
+	for _, tc := range []struct {
+		script  string
+		success bool
+	}{
+		{"echo 'PublishFileID 42'; exit 1", false},
+		{"echo 'PublishFileID 42'", false},
+		{"echo 'Committing update...Success.'", false},
+		{"echo 'PublishFileID 42'; echo 'Committing update...Success.'", true},
+	} {
+		if err := os.WriteFile(exe, []byte("#!/bin/sh\n"+tc.script+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		id, err := cmd.Upload(t.Context(), UploadRequest{GMAPath: gma, Title: "Test"}, nil, nil)
+		if (err == nil) != tc.success || (id == 42) != tc.success {
+			t.Errorf("%s returned %d, %v", tc.script, id, err)
+		}
+	}
+}

@@ -166,7 +166,7 @@ func TestMCPTools(t *testing.T) {
 		t.Fatalf("extract = %#v", extracted)
 	}
 
-	created := call("server_create", map[string]any{"name": "Test Box", "port": 27055})
+	created := call("server_create", map[string]any{"name": "Test Box", "port": 27055, "p2p": true, "developer": 2, "extra_args": "-console", "workshop_collection": "123"})
 	id, _ := created["id"].(string)
 	if id == "" {
 		t.Fatalf("create = %#v", created)
@@ -179,6 +179,13 @@ func TestMCPTools(t *testing.T) {
 	updated := call("server_update", map[string]any{"id": id, "map": "gm_flatgrass", "gamemode": "sandbox"})
 	if updated["map"] != "gm_flatgrass" {
 		t.Fatalf("update = %#v", updated)
+	}
+	if updated["p2p"] != true || updated["developer"] != float64(2) {
+		t.Fatalf("omitted settings lost: %#v", updated)
+	}
+	cleared := call("server_update", map[string]any{"id": id, "p2p": false, "developer": 0, "extra_args": "", "workshop_collection": ""})
+	if cleared["p2p"] != nil || cleared["developer"] != float64(0) || cleared["extra_args"] != nil || cleared["workshop_collection"] != nil || cleared["map"] != "gm_flatgrass" {
+		t.Fatalf("settings not cleared: %#v", cleared)
 	}
 	gotSrv := call("server_get", map[string]any{"id": id})
 	if gotSrv["gamemode"] != "sandbox" {

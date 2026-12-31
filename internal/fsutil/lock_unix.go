@@ -1,13 +1,13 @@
 //go:build !windows
 
-package store
+package fsutil
 
 import (
 	"os"
 	"syscall"
 )
 
-func lockLibrary(file *os.File) error {
+func lockFile(file *os.File) error {
 	for {
 		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
 		if err != syscall.EINTR {
